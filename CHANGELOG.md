@@ -2,6 +2,17 @@
 
 All notable changes to **Timed Auto-Lock** (`gen5w.autolock`) are documented in this file.
 
+## [v1.6.5] — 2026-11-29
+
+### Added
+- **Selectable Lock Triggers (`Wi-Fi`, `Bluetooth`, `Timer Fallback`):** Replaced the single `Require Phone` checkbox with three independent trigger toggles following a **`Wi-Fi > Bluetooth > Timer Fallback`** priority waterfall (defaults: `Wi-Fi` **ON**, `Bluetooth` **ON**, `Timer Fallback` **OFF**).
+  - Unchecking **Wi-Fi** completely skips Wi-Fi ARP/ping checks and ignores always-in-car CarPlay/Android Auto devices or home driveway Wi-Fi, allowing Bluetooth-only operation.
+  - Unchecking both **Wi-Fi** and **Bluetooth** with **Timer Fallback** checked runs in pure timer-only mode.
+  - Includes a UI guardrail preventing unchecking the last remaining trigger and seamless upgrade migration from `v1.6.x`'s `require_phone` setting.
+- **Trigger-Aware Live Status & Workflow UI:** The status box and top dynamic workflow now reflect only enabled triggers (`Active Triggers: ...`, cyan `Timer Only Mode (Phone Ignored)`, amber `No Phone Detected — Timer Fallback`, or red `Required to Lock`).
+
+---
+
 ## [v1.6.1] — 2026-11-29
 
 ### Fixed

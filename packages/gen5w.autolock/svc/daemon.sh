@@ -9,7 +9,10 @@ chmod 777 "$BASE"
 CFG_ENABLED="$BASE/enabled"
 CFG_DELAY="$BASE/delay"
 CFG_IGNORE_HATCH="$BASE/ignore_hatch"
-CFG_REQUIRE_PHONE="$BASE/require_phone"
+CFG_USE_WIFI="$BASE/use_wifi"
+CFG_USE_BT="$BASE/use_bt"
+CFG_USE_TIMER="$BASE/use_timer"
+LEGACY_REQUIRE_PHONE="$BASE/require_phone"
 DOOR_FILE="$BASE/door_state"
 LOCK_STATE_FILE="$BASE/lock_state"
 BT_CONN_FILE="$BASE/bt_connected"
@@ -20,12 +23,26 @@ LOCAL_LOG="$BASE/autolock.log"
 [ -f "$CFG_ENABLED" ] || echo "0" > "$CFG_ENABLED"
 [ -f "$CFG_DELAY" ] || echo "10" > "$CFG_DELAY"
 [ -f "$CFG_IGNORE_HATCH" ] || echo "1" > "$CFG_IGNORE_HATCH"
-[ -f "$CFG_REQUIRE_PHONE" ] || echo "1" > "$CFG_REQUIRE_PHONE"
+[ -f "$CFG_USE_WIFI" ] || echo "1" > "$CFG_USE_WIFI"
+[ -f "$CFG_USE_BT" ] || echo "1" > "$CFG_USE_BT"
+if [ ! -f "$CFG_USE_TIMER" ]; then
+    if [ -f "$LEGACY_REQUIRE_PHONE" ]; then
+        legacy_req=""
+        read -r legacy_req < "$LEGACY_REQUIRE_PHONE" 2>/dev/null
+        if [ "$legacy_req" = "0" ]; then
+            echo "1" > "$CFG_USE_TIMER"
+        else
+            echo "0" > "$CFG_USE_TIMER"
+        fi
+    else
+        echo "0" > "$CFG_USE_TIMER"
+    fi
+fi
 [ -f "$DOOR_FILE" ] || echo "0 1 0" > "$DOOR_FILE"
 [ -f "$LOCK_STATE_FILE" ] || echo "0 1 1 1 1" > "$LOCK_STATE_FILE"
 [ -f "$BT_CONN_FILE" ] || echo "0" > "$BT_CONN_FILE"
 [ -f "$WIFI_STATE_FILE" ] || echo "0 0 none" > "$WIFI_STATE_FILE"
-chmod 666 "$CFG_ENABLED" "$CFG_DELAY" "$CFG_IGNORE_HATCH" "$CFG_REQUIRE_PHONE" "$DOOR_FILE" "$LOCK_STATE_FILE" "$BT_CONN_FILE" "$WIFI_STATE_FILE" 2>/dev/null
+chmod 666 "$CFG_ENABLED" "$CFG_DELAY" "$CFG_IGNORE_HATCH" "$CFG_USE_WIFI" "$CFG_USE_BT" "$CFG_USE_TIMER" "$DOOR_FILE" "$LOCK_STATE_FILE" "$BT_CONN_FILE" "$WIFI_STATE_FILE" 2>/dev/null
 
 find_usb() {
     for cand in /storage/usb0 /storage/usb1 /storage/usb2 /mnt/media_rw/usb0 /mnt/media_rw/usb1 /mnt/media_rw/usb2; do
@@ -194,7 +211,7 @@ wifi_fail_streak=0
 last_ign_off_hb=0
 svc_check_tick=0
 
-log_msg "autolock-daemon started (v1.6.1)"
+log_msg "autolock-daemon started (v1.6.5)"
 
 # Ensure Android bridge service is running so door_state & bt_connected stay updated
 am startservice -n com.gen5w.autolock/.AutoLockBridgeService >/dev/null 2>&1 || true
@@ -214,38 +231,57 @@ while true; do
     enabled=""
     delay=""
     ignore_hatch=""
-    require_phone=""
+    use_wifi=""
+    use_bt=""
+    use_timer=""
     [ -f "$CFG_ENABLED" ] && read -r enabled < "$CFG_ENABLED" 2>/dev/null
     [ -f "$CFG_DELAY" ] && read -r delay < "$CFG_DELAY" 2>/dev/null
     [ -f "$CFG_IGNORE_HATCH" ] && read -r ignore_hatch < "$CFG_IGNORE_HATCH" 2>/dev/null
-    [ -f "$CFG_REQUIRE_PHONE" ] && read -r require_phone < "$CFG_REQUIRE_PHONE" 2>/dev/null
+    [ -f "$CFG_USE_WIFI" ] && read -r use_wifi < "$CFG_USE_WIFI" 2>/dev/null
+    [ -f "$CFG_USE_BT" ] && read -r use_bt < "$CFG_USE_BT" 2>/dev/null
+    [ -f "$CFG_USE_TIMER" ] && read -r use_timer < "$CFG_USE_TIMER" 2>/dev/null
     case "$enabled" in 1) enabled=1 ;; *) enabled=0 ;; esac
     case "$ignore_hatch" in 0) ignore_hatch=0 ;; *) ignore_hatch=1 ;; esac
-    case "$require_phone" in 0) require_phone=0 ;; *) require_phone=1 ;; esac
+    case "$use_wifi" in 0) use_wifi=0 ;; *) use_wifi=1 ;; esac
+    case "$use_bt" in 0) use_bt=0 ;; *) use_bt=1 ;; esac
+    case "$use_timer" in 1) use_timer=1 ;; *) use_timer=0 ;; esac
     case "$delay" in ''|*[!0-9]*) delay=10 ;; esac
     [ "$delay" -lt 5 ] && delay=5
     [ "$delay" -gt 20 ] && delay=20
 
-    # Poll Wi-Fi Direct peer reachability & Bluetooth state
-    wifi_res=$(check_wifi_peer "$last_wifi_ip")
-    set -- $wifi_res
-    wifi_conn="$1"
-    wifi_ms="$2"
-    wifi_ip="$3"
-    echo "$wifi_conn $wifi_ms $wifi_ip" > "$WIFI_STATE_FILE.tmp"
-    chmod 666 "$WIFI_STATE_FILE.tmp" 2>/dev/null
-    mv "$WIFI_STATE_FILE.tmp" "$WIFI_STATE_FILE" 2>/dev/null
+    # Poll Wi-Fi Direct peer reachability only when Wi-Fi trigger is enabled
+    if [ "$use_wifi" = "1" ]; then
+        wifi_res=$(check_wifi_peer "$last_wifi_ip")
+        set -- $wifi_res
+        wifi_conn="$1"
+        wifi_ms="$2"
+        wifi_ip="$3"
+        echo "$wifi_conn $wifi_ms $wifi_ip" > "$WIFI_STATE_FILE.tmp"
+        chmod 666 "$WIFI_STATE_FILE.tmp" 2>/dev/null
+        mv "$WIFI_STATE_FILE.tmp" "$WIFI_STATE_FILE" 2>/dev/null
 
-    if [ "$wifi_conn" = "1" ]; then
-        wifi_fail_streak=0
-        last_wifi_ip="$wifi_ip"
+        if [ "$wifi_conn" = "1" ]; then
+            wifi_fail_streak=0
+            last_wifi_ip="$wifi_ip"
+        else
+            wifi_fail_streak=$((wifi_fail_streak + 1))
+        fi
     else
-        wifi_fail_streak=$((wifi_fail_streak + 1))
+        wifi_conn=0
+        wifi_ms=0
+        wifi_ip="disabled"
+        wifi_fail_streak=99
+        echo "0 0 disabled" > "$WIFI_STATE_FILE.tmp"
+        chmod 666 "$WIFI_STATE_FILE.tmp" 2>/dev/null
+        mv "$WIFI_STATE_FILE.tmp" "$WIFI_STATE_FILE" 2>/dev/null
     fi
 
-    bt_conn=""
-    [ -f "$BT_CONN_FILE" ] && read -r bt_conn < "$BT_CONN_FILE" 2>/dev/null
-    case "$bt_conn" in 1) bt_conn=1 ;; *) bt_conn=0 ;; esac
+    bt_conn=0
+    if [ "$use_bt" = "1" ]; then
+        bt_raw=""
+        [ -f "$BT_CONN_FILE" ] && read -r bt_raw < "$BT_CONN_FILE" 2>/dev/null
+        case "$bt_raw" in 1) bt_conn=1 ;; *) bt_conn=0 ;; esac
+    fi
 
     # Read IGN status (1 = ON, 0 = OFF; preserve previous on transient IPC failure)
     ign_raw=$(service call com.hkmc.micom.bcm 17 2>&1)
@@ -261,16 +297,16 @@ while true; do
             ;;
     esac
 
-    # Keep active session phone updated while IGN is ON (with 5s hysteresis against brief Wi-Fi drops)
+    # Keep active session phone updated while IGN is ON (priority: Wi-Fi > BT, with 5s Wi-Fi hysteresis)
     if [ "$ign" = "1" ]; then
-        if [ "$wifi_conn" = "1" ]; then
+        if [ "$use_wifi" = "1" ] && [ "$wifi_conn" = "1" ]; then
             session_phone="wifi"
-        elif [ "$bt_conn" = "1" ]; then
-            if [ "$session_phone" != "wifi" ] || [ "$wifi_fail_streak" -ge 5 ]; then
+        elif [ "$use_bt" = "1" ] && [ "$bt_conn" = "1" ]; then
+            if [ "$session_phone" != "wifi" ] || [ "$use_wifi" = "0" ] || [ "$wifi_fail_streak" -ge 5 ]; then
                 session_phone="bt"
             fi
         else
-            if [ "$session_phone" = "wifi" ] && [ "$wifi_fail_streak" -ge 5 ]; then
+            if [ "$session_phone" = "wifi" ] && { [ "$use_wifi" = "0" ] || [ "$wifi_fail_streak" -ge 5 ]; }; then
                 session_phone="none"
             elif [ "$session_phone" = "bt" ]; then
                 session_phone="none"
@@ -299,20 +335,20 @@ while true; do
         wait_phone_logged=0
         locked_this_cycle=0
         cycle_done_state="locked"
-        if [ "$wifi_conn" = "1" ]; then
+        if [ "$use_wifi" = "1" ] && [ "$wifi_conn" = "1" ]; then
             session_phone="wifi"
-        elif [ "$session_phone" = "wifi" ] && [ "$wifi_fail_streak" -ge 5 ]; then
-            if [ "$bt_conn" = "1" ]; then
+        elif [ "$session_phone" = "wifi" ] && { [ "$use_wifi" = "0" ] || [ "$wifi_fail_streak" -ge 5 ]; }; then
+            if [ "$use_bt" = "1" ] && [ "$bt_conn" = "1" ]; then
                 session_phone="bt"
             else
                 session_phone="none"
             fi
-        elif [ "$session_phone" != "wifi" ] && [ "$bt_conn" = "1" ]; then
+        elif [ "$session_phone" != "wifi" ] && [ "$use_bt" = "1" ] && [ "$bt_conn" = "1" ]; then
             session_phone="bt"
-        elif [ "$session_phone" = "bt" ] && [ "$bt_conn" = "0" ]; then
+        elif [ "$session_phone" = "bt" ] && { [ "$use_bt" = "0" ] || [ "$bt_conn" = "0" ]; }; then
             session_phone="none"
         fi
-        log_msg "EVENT: IGN turned OFF (enabled=$enabled, delay=${delay}s, ignore_hatch=$ignore_hatch, require_phone=$require_phone, phone=$session_phone, wifi=$wifi_conn, bt=$bt_conn)"
+        log_msg "EVENT: IGN turned OFF (enabled=$enabled, delay=${delay}s, ignore_hatch=$ignore_hatch, triggers=${use_wifi}/${use_bt}/${use_timer}, phone=$session_phone, wifi=$wifi_conn, bt=$bt_conn)"
     elif [ "$prev_ign" = "0" ] && [ "$ign" = "1" ]; then
         ign_off_since=0
         door_opened_after_off=0
@@ -323,9 +359,9 @@ while true; do
         locked_this_cycle=0
         cycle_done_state="locked"
         session_phone="none"
-        if [ "$wifi_conn" = "1" ]; then
+        if [ "$use_wifi" = "1" ] && [ "$wifi_conn" = "1" ]; then
             session_phone="wifi"
-        elif [ "$bt_conn" = "1" ]; then
+        elif [ "$use_bt" = "1" ] && [ "$bt_conn" = "1" ]; then
             session_phone="bt"
         fi
         # Keep local log bounded (~200 lines max)
@@ -359,21 +395,30 @@ while true; do
             door_opened_after_off=1
             door_closed_since=0
             wait_phone_logged=0
-            if [ "$wifi_conn" = "1" ]; then
+            if [ "$use_wifi" = "1" ] && [ "$wifi_conn" = "1" ]; then
                 session_phone="wifi"
-            elif [ "$bt_conn" = "1" ]; then
+            elif [ "$use_bt" = "1" ] && [ "$bt_conn" = "1" ]; then
                 session_phone="bt"
             else
                 session_phone="none"
             fi
-            log_msg "EVENT: Door opened after cycle completed -> re-arming (phone=$session_phone, ignore_hatch=$ignore_hatch, trunk=$trunk_o)"
+            log_msg "EVENT: Door opened after cycle completed -> re-arming (phone=$session_phone, triggers=${use_wifi}/${use_bt}/${use_timer}, ignore_hatch=$ignore_hatch, trunk=$trunk_o)"
         fi
 
-        # Upgrade phone detection if phone finishes connecting during exit / countdown
+        # Reconcile session_phone with currently enabled triggers during exit / countdown
         if [ "$locked_this_cycle" = "0" ]; then
-            if [ "$wifi_conn" = "1" ]; then
+            if [ "$session_phone" = "wifi" ] && [ "$use_wifi" = "0" ]; then
+                if [ "$use_bt" = "1" ] && [ "$bt_conn" = "1" ]; then
+                    session_phone="bt"
+                else
+                    session_phone="none"
+                fi
+            elif [ "$session_phone" = "bt" ] && [ "$use_bt" = "0" ]; then
+                session_phone="none"
+            fi
+            if [ "$use_wifi" = "1" ] && [ "$wifi_conn" = "1" ]; then
                 session_phone="wifi"
-            elif [ "$session_phone" = "none" ] && [ "$bt_conn" = "1" ]; then
+            elif [ "$session_phone" = "none" ] && [ "$use_bt" = "1" ] && [ "$bt_conn" = "1" ]; then
                 session_phone="bt"
             fi
         fi
@@ -415,8 +460,8 @@ while true; do
                 elapsed=$((now - door_closed_since))
                 rem=$((delay - elapsed))
                 if [ "$rem" -le 0 ]; then
-                    if [ "$session_phone" = "none" ] && [ "$require_phone" = "1" ]; then
-                        log_msg "SKIP_LOCK: No phone detected at +${elapsed}s (require_phone=1, wifi=$wifi_conn, bt=$bt_conn)"
+                    if [ "$session_phone" = "none" ] && [ "$use_timer" != "1" ]; then
+                        log_msg "SKIP_LOCK: No enabled phone detected at +${elapsed}s (triggers=${use_wifi}/${use_bt}/${use_timer}, wifi=$wifi_conn, bt=$bt_conn)"
                         locked_this_cycle=1
                         cycle_done_state="skipped_no_phone"
                         countdown_str="skipped_no_phone_+${elapsed}s"
@@ -470,7 +515,7 @@ while true; do
                                     cycle_done_state="already_locked"
                                     countdown_str="already_locked_at_+${elapsed}s"
                                 else
-                                    log_msg "ACTION: Locking doors at +${elapsed}s (phone=$session_phone, require_phone=$require_phone, wifi_fail=$wifi_fail_streak, bt=$bt_conn, trunk=$trunk_now, ignore_hatch=$ignore_hatch, lock=${drv_u_now}/${pas_u_now}/${rl_u_now}/${rr_u_now})"
+                                    log_msg "ACTION: Locking doors at +${elapsed}s (phone=$session_phone, triggers=${use_wifi}/${use_bt}/${use_timer}, wifi_fail=$wifi_fail_streak, bt=$bt_conn, trunk=$trunk_now, ignore_hatch=$ignore_hatch, lock=${drv_u_now}/${pas_u_now}/${rl_u_now}/${rr_u_now})"
                                     res=$(service call com.hkmc.micom.bcm 5 i32 1 2>&1 | one_line)
                                     log_msg "RESULT: lockDoor(true) -> $res"
                                     locked_this_cycle=1
@@ -492,7 +537,7 @@ while true; do
 
         if [ "$((now - last_ign_off_hb))" -ge 10 ]; then
             last_ign_off_hb="$now"
-            log_msg "HEARTBEAT: state=$countdown_str phone=$session_phone req_phone=$require_phone wifi=$wifi_conn(${wifi_ms}ms) bt=$bt_conn doors=${any_c}/${all_c}/${trunk_o} lock=${all_locked}(${drv_u}/${pas_u}/${rl_u}/${rr_u})"
+            log_msg "HEARTBEAT: state=$countdown_str phone=$session_phone triggers=${use_wifi}/${use_bt}/${use_timer} wifi=$wifi_conn(${wifi_ms}ms) bt=$bt_conn doors=${any_c}/${all_c}/${trunk_o} lock=${all_locked}(${drv_u}/${pas_u}/${rl_u}/${rr_u})"
         fi
     fi
 
@@ -501,7 +546,9 @@ while true; do
         echo "enabled=$enabled"
         echo "delay=$delay"
         echo "ignore_hatch=$ignore_hatch"
-        echo "require_phone=$require_phone"
+        echo "use_wifi=$use_wifi"
+        echo "use_bt=$use_bt"
+        echo "use_timer=$use_timer"
         echo "phone=$session_phone"
         echo "wifi=$wifi_conn"
         echo "bt=$bt_conn"

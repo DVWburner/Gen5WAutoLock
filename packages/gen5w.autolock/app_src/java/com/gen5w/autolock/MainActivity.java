@@ -29,13 +29,16 @@ import java.io.FileReader;
 import java.io.FileWriter;
 
 public class MainActivity extends Activity {
-    public static final String APP_VERSION = "v1.6.1";
+    public static final String APP_VERSION = "v1.6.5";
 
     private static final String BASE_DIR = "/data/nemesis/autolock";
     private static final String FILE_ENABLED = BASE_DIR + "/enabled";
     private static final String FILE_DELAY = BASE_DIR + "/delay";
     private static final String FILE_IGNORE_HATCH = BASE_DIR + "/ignore_hatch";
-    private static final String FILE_REQUIRE_PHONE = BASE_DIR + "/require_phone";
+    private static final String FILE_USE_WIFI = BASE_DIR + "/use_wifi";
+    private static final String FILE_USE_BT = BASE_DIR + "/use_bt";
+    private static final String FILE_USE_TIMER = BASE_DIR + "/use_timer";
+    private static final String FILE_LEGACY_REQUIRE_PHONE = BASE_DIR + "/require_phone";
     private static final String FILE_WIFI_STATE = BASE_DIR + "/wifi_state";
     private static final String FILE_BT_CONN = BASE_DIR + "/bt_connected";
 
@@ -53,7 +56,11 @@ public class MainActivity extends Activity {
     private boolean masterEnabled = false;
     private int currentDelaySec = DEFAULT_DELAY_SEC;
     private boolean ignoreHatch = true;
-    private boolean requirePhone = true;
+    private boolean useWifi = true;
+    private boolean useBt = true;
+    private boolean useTimer = false;
+    private boolean rawWifiConnected = false;
+    private boolean rawBtConnected = false;
     private int detectedPhoneType = PHONE_NONE;
 
     private FrameLayout disclaimerOverlay;
@@ -78,11 +85,14 @@ public class MainActivity extends Activity {
 
     // Phone status box
     private View phoneLight;
+    private TextView phoneHdr;
     private TextView phoneStatusTitle;
 
     // Stepper & option checkboxes
     private TextView delayNumberText;
-    private CheckBox requirePhoneCheck;
+    private CheckBox useWifiCheck;
+    private CheckBox useBtCheck;
+    private CheckBox useTimerCheck;
     private CheckBox ignoreHatchCheck;
 
     private final Runnable disclaimerTick = new Runnable() {
@@ -414,8 +424,8 @@ public class MainActivity extends Activity {
         LinearLayout phoneTextCol = new LinearLayout(this);
         phoneTextCol.setOrientation(LinearLayout.VERTICAL);
 
-        TextView phoneHdr = new TextView(this);
-        phoneHdr.setText("Phone Proximity Status (Wi-Fi Direct > Bluetooth)");
+        phoneHdr = new TextView(this);
+        phoneHdr.setText("Lock Trigger Status (Wi-Fi > Bluetooth)");
         phoneHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         phoneHdr.setTextColor(0xFF94A3B8);
         phoneTextCol.addView(phoneHdr);
@@ -541,7 +551,7 @@ public class MainActivity extends Activity {
         masterCard.setOnClickListener(v -> masterSwitch.toggle());
 
         LinearLayout.LayoutParams masterCardLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 0.95f);
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 0.90f);
         masterCardLp.rightMargin = dp(14);
         bottomRow.addView(masterCard, masterCardLp);
 
@@ -549,33 +559,77 @@ public class MainActivity extends Activity {
         optionsCard.setOrientation(LinearLayout.VERTICAL);
         optionsCard.setGravity(Gravity.CENTER_VERTICAL);
         optionsCard.setBackground(makeRoundedBg(0xFF161B22, 0xFF263040, 12, 1));
-        optionsCard.setPadding(dp(18), dp(8), dp(18), dp(8));
+        optionsCard.setPadding(dp(16), dp(8), dp(16), dp(8));
 
-        requirePhoneCheck = new CheckBox(this);
-        requirePhoneCheck.setText("Require Phone (Wi-Fi or Bluetooth)");
-        requirePhoneCheck.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        requirePhoneCheck.setTypeface(Typeface.DEFAULT_BOLD);
-        requirePhoneCheck.setTextColor(Color.WHITE);
-        requirePhoneCheck.setPadding(dp(8), 0, 0, 0);
-        requirePhoneCheck.setOnCheckedChangeListener((btn, checked) -> {
-            requirePhone = checked;
+        TextView trigHdr = new TextView(this);
+        trigHdr.setText("Lock Triggers (Priority: Wi-Fi > Bluetooth > Timer Fallback)");
+        trigHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        trigHdr.setTextColor(0xFF94A3B8);
+        trigHdr.setPadding(dp(4), 0, 0, dp(2));
+        optionsCard.addView(trigHdr);
+
+        LinearLayout trigRow = new LinearLayout(this);
+        trigRow.setOrientation(LinearLayout.HORIZONTAL);
+        trigRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        useWifiCheck = makeOptionCheckBox("Wi-Fi");
+        useWifiCheck.setOnCheckedChangeListener((btn, checked) -> {
+            if (!updatingUi && !checked && !useBt && !useTimer) {
+                revertLastTriggerCheck(useWifiCheck);
+                return;
+            }
+            useWifi = checked;
             updatePhoneStatusUi();
             updateWorkflowPanels();
             if (!updatingUi) {
-                saveSetting(FILE_REQUIRE_PHONE, checked ? "1" : "0");
+                saveSetting(FILE_USE_WIFI, checked ? "1" : "0");
             }
         });
-        LinearLayout.LayoutParams reqLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        reqLp.bottomMargin = dp(4);
-        optionsCard.addView(requirePhoneCheck, reqLp);
+        LinearLayout.LayoutParams wifiLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wifiLp.rightMargin = dp(14);
+        trigRow.addView(useWifiCheck, wifiLp);
 
-        ignoreHatchCheck = new CheckBox(this);
-        ignoreHatchCheck.setText("Ignore Hatchback being open");
-        ignoreHatchCheck.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        ignoreHatchCheck.setTypeface(Typeface.DEFAULT_BOLD);
-        ignoreHatchCheck.setTextColor(Color.WHITE);
-        ignoreHatchCheck.setPadding(dp(8), 0, 0, 0);
+        useBtCheck = makeOptionCheckBox("Bluetooth");
+        useBtCheck.setOnCheckedChangeListener((btn, checked) -> {
+            if (!updatingUi && !checked && !useWifi && !useTimer) {
+                revertLastTriggerCheck(useBtCheck);
+                return;
+            }
+            useBt = checked;
+            updatePhoneStatusUi();
+            updateWorkflowPanels();
+            if (!updatingUi) {
+                saveSetting(FILE_USE_BT, checked ? "1" : "0");
+            }
+        });
+        LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btLp.rightMargin = dp(14);
+        trigRow.addView(useBtCheck, btLp);
+
+        useTimerCheck = makeOptionCheckBox("Timer Fallback");
+        useTimerCheck.setOnCheckedChangeListener((btn, checked) -> {
+            if (!updatingUi && !checked && !useWifi && !useBt) {
+                revertLastTriggerCheck(useTimerCheck);
+                return;
+            }
+            useTimer = checked;
+            updatePhoneStatusUi();
+            updateWorkflowPanels();
+            if (!updatingUi) {
+                saveSetting(FILE_USE_TIMER, checked ? "1" : "0");
+            }
+        });
+        trigRow.addView(useTimerCheck, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout.LayoutParams trigRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        trigRowLp.bottomMargin = dp(2);
+        optionsCard.addView(trigRow, trigRowLp);
+
+        ignoreHatchCheck = makeOptionCheckBox("Ignore Hatchback being open");
         ignoreHatchCheck.setOnCheckedChangeListener((btn, checked) -> {
             ignoreHatch = checked;
             updateWorkflowPanels();
@@ -587,12 +641,32 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         bottomRow.addView(optionsCard, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1.05f));
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1.10f));
 
         container.addView(bottomRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         return container;
+    }
+
+    private CheckBox makeOptionCheckBox(String label) {
+        CheckBox cb = new CheckBox(this);
+        cb.setText(label);
+        cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        cb.setTypeface(Typeface.DEFAULT_BOLD);
+        cb.setTextColor(Color.WHITE);
+        cb.setPadding(dp(4), 0, 0, 0);
+        return cb;
+    }
+
+    private void revertLastTriggerCheck(CheckBox cb) {
+        updatingUi = true;
+        try {
+            cb.setChecked(true);
+        } finally {
+            updatingUi = false;
+        }
+        showHeaderBadge("Keep at least 1 trigger", true);
     }
 
     private LinearLayout buildFlowPanel(int iconType, String title) {
@@ -687,10 +761,18 @@ public class MainActivity extends Activity {
                 stepPhonePanel.setVisibility(View.VISIBLE);
                 stepPhoneTitle.setText("Bluetooth Phone signal gets weak");
                 stepPhoneTitle.setTextColor(Color.WHITE);
-            } else if (requirePhone) {
+            } else if (!useTimer) {
                 stepPhoneArrow.setVisibility(View.VISIBLE);
                 stepPhonePanel.setVisibility(View.VISIBLE);
-                stepPhoneTitle.setText("Phone Required (Wi-Fi / BT not detected)");
+                if (useWifi && useBt) {
+                    stepPhoneTitle.setText("Phone Required (Wi-Fi / BT not detected)");
+                } else if (useWifi) {
+                    stepPhoneTitle.setText("Wi-Fi Phone Required (not detected)");
+                } else if (useBt) {
+                    stepPhoneTitle.setText("Bluetooth Phone Required (not detected)");
+                } else {
+                    stepPhoneTitle.setText("No Lock Trigger Selected");
+                }
                 stepPhoneTitle.setTextColor(0xFFFCA5A5);
             } else {
                 stepPhoneArrow.setVisibility(View.GONE);
@@ -700,33 +782,53 @@ public class MainActivity extends Activity {
     }
 
     private void refreshPhoneDetection() {
-        int wifiConn = 0;
+        boolean wifiConn = false;
         String wifiRaw = readString(FILE_WIFI_STATE).trim();
         if (!wifiRaw.isEmpty()) {
             String[] parts = wifiRaw.split("\\s+");
             if (parts.length >= 1 && "1".equals(parts[0])) {
-                wifiConn = 1;
+                wifiConn = true;
             }
         }
 
-        int btConn = "1".equals(readString(FILE_BT_CONN).trim()) ? 1 : 0;
-        if (btConn == 0 && AutoLockBridgeService.isBluetoothPhoneConnected()) {
-            btConn = 1;
+        boolean btConn = "1".equals(readString(FILE_BT_CONN).trim());
+        if (!btConn && useBt && AutoLockBridgeService.isBluetoothPhoneConnected()) {
+            btConn = true;
         }
 
-        // Priority: Wi-Fi Direct beats Bluetooth; neither -> No Phone Detected
-        if (wifiConn == 1) {
-            detectedPhoneType = PHONE_WIFI;
-        } else if (btConn == 1) {
-            detectedPhoneType = PHONE_BT;
-        } else {
-            detectedPhoneType = PHONE_NONE;
-        }
+        rawWifiConnected = wifiConn;
+        rawBtConnected = btConn;
         updatePhoneStatusUi();
         updateWorkflowPanels();
     }
 
+    private String buildTriggerSummary() {
+        StringBuilder sb = new StringBuilder();
+        if (useWifi) sb.append("Wi-Fi");
+        if (useBt) {
+            if (sb.length() > 0) sb.append(" > ");
+            sb.append("Bluetooth");
+        }
+        if (useTimer) {
+            if (sb.length() > 0) sb.append(" > ");
+            sb.append("Timer");
+        }
+        return sb.length() > 0 ? sb.toString() : "None";
+    }
+
     private void updatePhoneStatusUi() {
+        // Priority waterfall across enabled triggers: Wi-Fi > Bluetooth > Timer Fallback
+        if (useWifi && rawWifiConnected) {
+            detectedPhoneType = PHONE_WIFI;
+        } else if (useBt && rawBtConnected) {
+            detectedPhoneType = PHONE_BT;
+        } else {
+            detectedPhoneType = PHONE_NONE;
+        }
+
+        if (phoneHdr != null) {
+            phoneHdr.setText("Active Triggers: " + buildTriggerSummary());
+        }
         if (phoneStatusTitle == null) return;
         if (detectedPhoneType == PHONE_WIFI) {
             setStatusLight(0xFF10B981, 0xFF34D399);
@@ -736,12 +838,22 @@ public class MainActivity extends Activity {
             setStatusLight(0xFF10B981, 0xFF34D399);
             phoneStatusTitle.setText("Bluetooth Phone Connected");
             phoneStatusTitle.setTextColor(0xFF34D399);
+        } else if (!useWifi && !useBt && useTimer) {
+            setStatusLight(0xFF0284C7, 0xFF38BDF8);
+            phoneStatusTitle.setText("Timer Only Mode (Phone Ignored)");
+            phoneStatusTitle.setTextColor(0xFF38BDF8);
+        } else if (useTimer) {
+            setStatusLight(0xFFF59E0B, 0xFFFDE68A);
+            phoneStatusTitle.setText("No Phone Detected \u2014 Timer Fallback");
+            phoneStatusTitle.setTextColor(0xFFFDE68A);
         } else {
             setStatusLight(0xFFEF4444, 0xFFFCA5A5);
-            if (requirePhone) {
-                phoneStatusTitle.setText("No Phone Detected \u2014 Required to Lock");
+            if (useWifi && !useBt) {
+                phoneStatusTitle.setText("No Wi-Fi Phone \u2014 Required to Lock");
+            } else if (!useWifi && useBt) {
+                phoneStatusTitle.setText("No BT Phone \u2014 Required to Lock");
             } else {
-                phoneStatusTitle.setText("No Phone Detected, Timer only");
+                phoneStatusTitle.setText("No Phone Detected \u2014 Required to Lock");
             }
             phoneStatusTitle.setTextColor(0xFFFCA5A5);
         }
@@ -800,15 +912,36 @@ public class MainActivity extends Activity {
             masterSwitch.setChecked(masterEnabled);
             updateMasterUi(masterEnabled);
 
-            File reqPhoneFile = new File(FILE_REQUIRE_PHONE);
-            if (!reqPhoneFile.exists()) {
-                requirePhone = true;
-                writeString(FILE_REQUIRE_PHONE, "1");
+            File useWifiFile = new File(FILE_USE_WIFI);
+            if (!useWifiFile.exists()) {
+                useWifi = true;
+                writeString(FILE_USE_WIFI, "1");
             } else {
-                String reqStr = readString(FILE_REQUIRE_PHONE).trim();
-                requirePhone = reqStr.isEmpty() || "1".equals(reqStr);
+                String s = readString(FILE_USE_WIFI).trim();
+                useWifi = s.isEmpty() || "1".equals(s);
             }
-            requirePhoneCheck.setChecked(requirePhone);
+
+            File useBtFile = new File(FILE_USE_BT);
+            if (!useBtFile.exists()) {
+                useBt = true;
+                writeString(FILE_USE_BT, "1");
+            } else {
+                String s = readString(FILE_USE_BT).trim();
+                useBt = s.isEmpty() || "1".equals(s);
+            }
+
+            File useTimerFile = new File(FILE_USE_TIMER);
+            if (!useTimerFile.exists()) {
+                File legacyFile = new File(FILE_LEGACY_REQUIRE_PHONE);
+                useTimer = legacyFile.exists() && "0".equals(readString(FILE_LEGACY_REQUIRE_PHONE).trim());
+                writeString(FILE_USE_TIMER, useTimer ? "1" : "0");
+            } else {
+                useTimer = "1".equals(readString(FILE_USE_TIMER).trim());
+            }
+
+            useWifiCheck.setChecked(useWifi);
+            useBtCheck.setChecked(useBt);
+            useTimerCheck.setChecked(useTimer);
 
             String hatchStr = readString(FILE_IGNORE_HATCH).trim();
             ignoreHatch = hatchStr.isEmpty() || "1".equals(hatchStr);
@@ -834,11 +967,24 @@ public class MainActivity extends Activity {
     }
 
     private void saveSetting(String path, String value) {
-        if (writeString(path, value) && savedBadge != null) {
-            savedBadge.setVisibility(View.VISIBLE);
-            handler.removeCallbacks(hideSavedBadge);
-            handler.postDelayed(hideSavedBadge, 1800);
+        if (writeString(path, value)) {
+            showHeaderBadge("\u2713 Saved", false);
         }
+    }
+
+    private void showHeaderBadge(String text, boolean warning) {
+        if (savedBadge == null) return;
+        savedBadge.setText(text);
+        if (warning) {
+            savedBadge.setTextColor(0xFFFBBF24);
+            savedBadge.setBackground(makeRoundedBg(0xFF451A03, 0xFFF59E0B, 8, 1));
+        } else {
+            savedBadge.setTextColor(0xFF34D399);
+            savedBadge.setBackground(makeRoundedBg(0xFF064E3B, 0xFF10B981, 8, 1));
+        }
+        savedBadge.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(hideSavedBadge);
+        handler.postDelayed(hideSavedBadge, warning ? 2200 : 1800);
     }
 
     private GradientDrawable makeRoundedBg(int fillColor, int strokeColor, int radiusDp, int strokeDp) {

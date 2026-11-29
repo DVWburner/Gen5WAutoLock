@@ -4,7 +4,7 @@
 - **Vehicle & Head Unit:** Pre-2024 Hyundai Ioniq 5 (`NEEV.USA.S5W_M.V015.012.260507`) running Hyundai Mobis Wide Gen5W infotainment.
 - **Operating System:** Android 4.4.2 KitKat (API level 19, 32-bit ARMv7, TCC897x SoC), screen resolution `1280x720` (or ultrawide split with `720px` height).
 - **Execution Environment:** Rooted via **NEMESIS** (`hmg_nemesis`), which supports installing packages composed of an Android APK (`[app.0]`) and a persistent background root shell service (`[service.0]`).
-- **Purpose:** Provide Walk-Away Auto Door Locking when the driver parks, turns off ignition (`IGN OFF`), exits the vehicle, and all monitored doors close (optionally ignoring rear hatch/trunk, default **ON**), with a configurable delay (`5s`–`20s`, default `10s`), automatic phone proximity detection (Wi-Fi Direct priority, Bluetooth fallback, with **Require Phone** default **ON**), a final check that all cabin doors are closed and not already locked, and an 8-second key-fob safety warning gate on launch (**Master Auto-Lock** default **OFF** on fresh install).
+- **Purpose:** Provide Walk-Away Auto Door Locking when the driver parks, turns off ignition (`IGN OFF`), exits the vehicle, and all monitored doors close (optionally ignoring rear hatch/trunk, default **ON**), with a configurable delay (`5s`–`20s`, default `10s`), selectable lock triggers (`use_wifi` default **ON**, `use_bt` default **ON**, `use_timer` fallback default **OFF** with `Wi-Fi > Bluetooth > Timer Fallback` priority), a final check that all cabin doors are closed and not already locked, and an 8-second key-fob safety warning gate on launch (**Master Auto-Lock** default **OFF** on fresh install).
 
 ---
 
@@ -32,7 +32,7 @@ Because Android 4.4.2 restricts normal non-system apps from calling privileged B
 - **Role:**
   1. Displays an 8-second **Important Safety Notice** warning that key fob presence inside the car is not checked (`DISCLAIMER_WAIT_SEC = 8`) before revealing settings.
   2. Displays live **Dynamic Logic Workflow** panels at top (or a red **Switched OFF** notice when Master Auto-Lock is disabled) reflecting delay, hatchback setting, `Require Phone` setting, and live phone state (`wifi_state` + `bt_connected`).
-  3. Persists `/data/nemesis/autolock/{enabled,delay,ignore_hatch,require_phone}` atomically. Default on fresh install: `enabled=0`, `delay=10`, `ignore_hatch=1`, `require_phone=1`.
+  3. Persists `/data/nemesis/autolock/{enabled,delay,ignore_hatch,use_wifi,use_bt,use_timer}` atomically (with `0666` permissions and automatic migration from legacy `require_phone`). Default on fresh install: `enabled=0`, `delay=10`, `ignore_hatch=1`, `use_wifi=1`, `use_bt=1`, `use_timer=0`.
 
 ### C. Root Daemon (`autolock-daemon` -> `svc/daemon.sh`)
 - **Source:** `packages/gen5w.autolock/svc/daemon.sh`
