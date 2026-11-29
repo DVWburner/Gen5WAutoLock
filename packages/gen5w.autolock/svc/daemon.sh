@@ -94,21 +94,19 @@ get_wifi_arp_ips() {
 }
 
 extract_ping_ms() {
-    while read -r line; do
-        for tok in $line; do
-            case "$tok" in
-                time=*)
-                    val="${tok#time=}"
-                    val="${val%%.*}"
-                    case "$val" in
-                        [0-9]*)
-                            echo "$val"
-                            return 0
-                            ;;
-                    esac
-                    ;;
-            esac
-        done
+    for tok in $1; do
+        case "$tok" in
+            time=*)
+                val="${tok#time=}"
+                val="${val%%.*}"
+                case "$val" in
+                    [0-9]*)
+                        echo "$val"
+                        return 0
+                        ;;
+                esac
+                ;;
+        esac
     done
     return 1
 }
@@ -142,7 +140,7 @@ check_wifi_peer() {
         [ "$tried" -gt 3 ] && break
         pout=$(ping -c 1 -W 1 "$peer_ip" 2>&1)
         if [ $? -eq 0 ]; then
-            ms=$(echo "$pout" | extract_ping_ms)
+            ms=$(extract_ping_ms "$pout")
             [ -z "$ms" ] && ms=1
             echo "1 $ms $peer_ip"
             return 0
@@ -196,7 +194,7 @@ wifi_fail_streak=0
 last_ign_off_hb=0
 svc_check_tick=0
 
-log_msg "autolock-daemon started (v1.6.0)"
+log_msg "autolock-daemon started (v1.6.1)"
 
 # Ensure Android bridge service is running so door_state & bt_connected stay updated
 am startservice -n com.gen5w.autolock/.AutoLockBridgeService >/dev/null 2>&1 || true
@@ -251,15 +249,17 @@ while true; do
 
     # Read IGN status (1 = ON, 0 = OFF; preserve previous on transient IPC failure)
     ign_raw=$(service call com.hkmc.micom.bcm 17 2>&1)
-    if echo "$ign_raw" | grep -q "00000001"; then
-        ign=1
-    elif echo "$ign_raw" | grep -q "00000000"; then
-        ign=0
-    elif [ "$prev_ign" != "-1" ]; then
-        ign="$prev_ign"
-    else
-        ign=0
-    fi
+    case "$ign_raw" in
+        *00000001*) ign=1 ;;
+        *00000000*) ign=0 ;;
+        *)
+            if [ "$prev_ign" != "-1" ]; then
+                ign="$prev_ign"
+            else
+                ign=0
+            fi
+            ;;
+    esac
 
     # Keep active session phone updated while IGN is ON (with 5s hysteresis against brief Wi-Fi drops)
     if [ "$ign" = "1" ]; then
@@ -442,7 +442,7 @@ while true; do
                             any_now=""
                             all_now=""
                             trunk_now=""
-                            seq_now=""
+                            seq_rest=""
                             if [ -f "$DOOR_FILE" ]; then
                                 read -r any_now all_now trunk_now seq_rest < "$DOOR_FILE" 2>/dev/null
                             fi

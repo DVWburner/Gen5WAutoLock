@@ -2,6 +2,14 @@
 
 All notable changes to **Timed Auto-Lock** (`gen5w.autolock`) are documented in this file.
 
+## [v1.6.1] — 2026-11-29
+
+### Fixed
+- **Eliminated `ps` `SIGPIPE` Tombstone Crashes (PR #4 by `@JMK-labs`):** Removed `-q` from `ps | grep` in `daemon.sh` so `grep` drains `ps` to EOF instead of closing the pipe early and causing Android 4.4 `debuggerd` to write a `/data/tombstones` crash file every ~15 seconds.
+- **Removed Remaining Early-Exit Pipes in Daemon Loop:** Replaced `echo "$ign_raw" | grep -q` and `echo "$pout" | extract_ping_ms` with pure-shell `case` and argument passing in `daemon.sh` to avoid unnecessary per-second subprocess forks and pipe exits.
+
+---
+
 ## [v1.6.0] — 2026-11-20
 
 ### Added
