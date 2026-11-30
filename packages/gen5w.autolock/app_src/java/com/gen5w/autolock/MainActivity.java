@@ -29,7 +29,7 @@ import java.io.FileReader;
 import java.io.FileWriter;
 
 public class MainActivity extends Activity {
-    public static final String APP_VERSION = "v1.6.5";
+    public static final String APP_VERSION = "v1.6.6";
 
     private static final String BASE_DIR = "/data/nemesis/autolock";
     private static final String FILE_ENABLED = BASE_DIR + "/enabled";

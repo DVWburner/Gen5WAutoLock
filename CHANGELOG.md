@@ -2,6 +2,14 @@
 
 All notable changes to **Timed Auto-Lock** (`gen5w.autolock`) are documented in this file.
 
+## [v1.6.6] — 2026-11-30
+
+### Fixed
+- **Bluetooth Detection Without Media Audio (A2DP) on Android 4.4:** Guarded every `BluetoothAdapter.getProfileConnectionState(profile)` call individually in `AutoLockBridgeService` so unsupported Android 4.4 profile IDs (`11`/`16`) throwing `IllegalArgumentException` no longer abort the check before reaching bonded phone ACL detection (`BluetoothDevice.isConnected()`). Phones paired with only HFP (Phone Calls), PBAP (Contacts), and/or MAP (Messages) — such as when Media Audio is disabled for an in-car AA/CarPlay box like MStick4 — are now detected properly.
+- **UUID-Based Phone Matching:** Expanded bonded phone matching (`isPhoneDevice`) to check standard phone profile UUIDs (`HFP AG`, `HSP AG`, `A2DP Source`, `PBAP`, `MAP`) in addition to `BluetoothClass.Device.Major.PHONE`, while continuing to ignore non-phone Bluetooth accessories like OBD2 dongles.
+
+---
+
 ## [v1.6.5] — 2026-11-29
 
 ### Added

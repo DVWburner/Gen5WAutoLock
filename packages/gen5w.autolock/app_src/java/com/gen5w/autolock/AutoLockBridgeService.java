@@ -10,6 +10,7 @@ import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.ParcelUuid;
 import android.os.RemoteException;
 import java.io.File;
 import java.io.FileWriter;
@@ -30,8 +31,12 @@ public class AutoLockBridgeService extends Service {
     public static final String FILE_BT_CONN = BASE_DIR + "/bt_connected";
     public static final String FILE_LOG = BASE_DIR + "/autolock.log";
 
+    private static final int PROFILE_PBAP = 6;
+    private static final int PROFILE_MAP = 9;
     private static final int PROFILE_A2DP_SINK = 11;
     private static final int PROFILE_HEADSET_CLIENT = 16;
+    private static final int PROFILE_PBAP_CLIENT = 17;
+    private static final int PROFILE_MAP_CLIENT = 18;
 
     private IBinder bcmService;
     private Binder bcmListener;
@@ -202,28 +207,84 @@ public class AutoLockBridgeService extends Service {
         }
     }
 
+    private static boolean isProfileConnected(BluetoothAdapter ba, int profile) {
+        try {
+            return ba.getProfileConnectionState(profile) == BluetoothProfile.STATE_CONNECTED;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isPhoneDevice(BluetoothDevice dev) {
+        try {
+            BluetoothClass btClass = dev.getBluetoothClass();
+            if (btClass != null
+                    && btClass.getMajorDeviceClass() == BluetoothClass.Device.Major.PHONE) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            ParcelUuid[] uuids = dev.getUuids();
+            if (uuids != null) {
+                for (ParcelUuid pu : uuids) {
+                    if (pu == null || pu.getUuid() == null) continue;
+                    String u = pu.getUuid().toString().toLowerCase(Locale.US);
+                    if (u.startsWith("0000111f-") // HFP Audio Gateway (phone)
+                            || u.startsWith("00001112-") // HSP Audio Gateway (phone)
+                            || u.startsWith("0000110a-") // A2DP Audio Source (phone)
+                            || u.startsWith("0000112f-") // PBAP PSE (contacts)
+                            || u.startsWith("00001132-")) { // MAP MAS (messages)
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     public static boolean isBluetoothPhoneConnected() {
         try {
             BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
             if (ba == null || !ba.isEnabled()) {
                 return false;
             }
-            if (ba.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
-                    || ba.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
-                    || ba.getProfileConnectionState(PROFILE_HEADSET_CLIENT) == BluetoothProfile.STATE_CONNECTED
-                    || ba.getProfileConnectionState(PROFILE_A2DP_SINK) == BluetoothProfile.STATE_CONNECTED) {
-                return true;
+            // Guard each profile query individually: Android 4.4 throws IllegalArgumentException
+            // for profile IDs not supported by getProfileConnectionState() on API 19.
+            int[] profiles = {
+                BluetoothProfile.HEADSET,
+                BluetoothProfile.A2DP,
+                PROFILE_PBAP,
+                PROFILE_MAP,
+                PROFILE_A2DP_SINK,
+                PROFILE_HEADSET_CLIENT,
+                PROFILE_PBAP_CLIENT,
+                PROFILE_MAP_CLIENT
+            };
+            for (int p : profiles) {
+                if (isProfileConnected(ba, p)) {
+                    return true;
+                }
             }
+            // Check live ACL connection on bonded phone devices (detects HFP-only, PBAP, MAP,
+            // etc. even when A2DP media audio is disabled, while ignoring non-phone accessories).
             Set<BluetoothDevice> bonded = ba.getBondedDevices();
             if (bonded != null && !bonded.isEmpty()) {
-                Method isConnMethod = BluetoothDevice.class.getMethod("isConnected");
-                for (BluetoothDevice dev : bonded) {
-                    BluetoothClass btClass = dev.getBluetoothClass();
-                    if (btClass != null
-                            && btClass.getMajorDeviceClass() == BluetoothClass.Device.Major.PHONE) {
-                        Object res = isConnMethod.invoke(dev);
-                        if (Boolean.TRUE.equals(res)) {
-                            return true;
+                Method isConnMethod = null;
+                try {
+                    isConnMethod = BluetoothDevice.class.getMethod("isConnected");
+                } catch (Throwable ignored) {
+                }
+                if (isConnMethod != null) {
+                    for (BluetoothDevice dev : bonded) {
+                        if (!isPhoneDevice(dev)) continue;
+                        try {
+                            Object res = isConnMethod.invoke(dev);
+                            if (Boolean.TRUE.equals(res)) {
+                                return true;
+                            }
+                        } catch (Throwable ignored) {
                         }
                     }
                 }

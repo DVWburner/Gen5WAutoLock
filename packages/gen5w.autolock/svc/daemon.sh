@@ -211,7 +211,7 @@ wifi_fail_streak=0
 last_ign_off_hb=0
 svc_check_tick=0
 
-log_msg "autolock-daemon started (v1.6.5)"
+log_msg "autolock-daemon started (v1.6.6)"
 
 # Ensure Android bridge service is running so door_state & bt_connected stay updated
 am startservice -n com.gen5w.autolock/.AutoLockBridgeService >/dev/null 2>&1 || true
