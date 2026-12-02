@@ -2,6 +2,18 @@
 
 All notable changes to **Timed Auto-Lock** (`gen5w.autolock`) are documented in this file.
 
+## [v1.6.7] — 2026-12-01
+
+### Fixed
+- **Gen5W / Broadcom Bluetooth Detection Without A2DP:** Diagnostic capture on Gen5W (`Android 4.4.2`, `com.broadcom.bt`) showed that `getProfileConnectionState(0..25)` returns `0` for all profiles when Media Audio (A2DP) is disabled and that `BluetoothDevice.isConnected()` does not exist on this OEM framework (`NoSuchMethodException`). Updated `AutoLockBridgeService.isBluetoothPhoneConnected()` to use Gen5W's actual Broadcom/Android Bluetooth APIs:
+  1. `BluetoothAdapter.getConnectedHfpAddr()` to detect active HFP hands-free phone connections directly.
+  2. Existing per-profile checks (`HEADSET`, `A2DP`, `PBAP`, `MAP`, `A2DP_SINK`, `HEADSET_CLIENT`, `PBAP_CLIENT`, `MAP_CLIENT`).
+  3. Per-device bonded phone ACL check via `BluetoothDevice.getAclState()` (Gen5W/Broadcom) in addition to `BluetoothDevice.isConnected()` (AOSP), filtered by `isPhoneDevice(...)`.
+  4. `BluetoothAdapter.getConnectionState() == STATE_CONNECTED` fallback when only phones are bonded (or per-device ACL reflection is unavailable), preventing false positives from non-phone Bluetooth accessories.
+- **`tail`-Free Log Trimming in `daemon.sh`:** Added a pure-shell fallback to trim `/data/nemesis/autolock/autolock.log` to 200 lines on `IGN ON` on Gen5W firmwares where `tail` is not installed, preventing stale `0`-byte `autolock.log.tmp` files.
+
+---
+
 ## [v1.6.6] — 2026-11-30
 
 ### Fixed

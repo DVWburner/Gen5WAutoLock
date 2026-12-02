@@ -195,6 +195,37 @@ compute_door_flags() {
     fi
 }
 
+trim_log() {
+    [ -f "$LOCAL_LOG" ] || return 0
+    if tail -n 200 "$LOCAL_LOG" > "$LOCAL_LOG.tmp" 2>/dev/null && [ -s "$LOCAL_LOG.tmp" ]; then
+        mv "$LOCAL_LOG.tmp" "$LOCAL_LOG" 2>/dev/null
+        chmod 666 "$LOCAL_LOG" 2>/dev/null
+        return 0
+    fi
+    rm -f "$LOCAL_LOG.tmp" 2>/dev/null
+    total=0
+    while IFS= read -r _line; do
+        total=$((total + 1))
+    done < "$LOCAL_LOG"
+    if [ "$total" -gt 200 ]; then
+        skip=$((total - 200))
+        idx=0
+        : > "$LOCAL_LOG.tmp"
+        while IFS= read -r _line; do
+            idx=$((idx + 1))
+            if [ "$idx" -gt "$skip" ]; then
+                echo "$_line" >> "$LOCAL_LOG.tmp"
+            fi
+        done < "$LOCAL_LOG"
+        if [ -s "$LOCAL_LOG.tmp" ]; then
+            mv "$LOCAL_LOG.tmp" "$LOCAL_LOG" 2>/dev/null
+            chmod 666 "$LOCAL_LOG" 2>/dev/null
+        else
+            rm -f "$LOCAL_LOG.tmp" 2>/dev/null
+        fi
+    fi
+}
+
 # Initialize state
 prev_ign="-1"
 ign_off_since=0
@@ -211,7 +242,7 @@ wifi_fail_streak=0
 last_ign_off_hb=0
 svc_check_tick=0
 
-log_msg "autolock-daemon started (v1.6.6)"
+log_msg "autolock-daemon started (v1.6.7)"
 
 # Ensure Android bridge service is running so door_state & bt_connected stay updated
 am startservice -n com.gen5w.autolock/.AutoLockBridgeService >/dev/null 2>&1 || true
@@ -364,11 +395,8 @@ while true; do
         elif [ "$use_bt" = "1" ] && [ "$bt_conn" = "1" ]; then
             session_phone="bt"
         fi
-        # Keep local log bounded (~200 lines max)
-        if [ -f "$LOCAL_LOG" ]; then
-            tail -n 200 "$LOCAL_LOG" > "$LOCAL_LOG.tmp" 2>/dev/null && mv "$LOCAL_LOG.tmp" "$LOCAL_LOG" 2>/dev/null
-            chmod 666 "$LOCAL_LOG" 2>/dev/null
-        fi
+        # Keep local log bounded (~200 lines max, without requiring external tail)
+        trim_log
         log_msg "EVENT: IGN turned ON (phone=$session_phone)"
     fi
     prev_ign="$ign"

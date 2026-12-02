@@ -244,14 +244,63 @@ public class AutoLockBridgeService extends Service {
         return false;
     }
 
+    private static boolean isValidBtAddress(String addr) {
+        if (addr == null) return false;
+        String s = addr.trim();
+        if (s.length() < 11) return false;
+        if ("00:00:00:00:00:00".equals(s)) return false;
+        if ("null".equalsIgnoreCase(s) || "none".equalsIgnoreCase(s)) return false;
+        return s.indexOf(':') > 0;
+    }
+
+    private static String getConnectedHfpAddr(BluetoothAdapter ba) {
+        try {
+            Method m = BluetoothAdapter.class.getMethod("getConnectedHfpAddr");
+            Object res = m.invoke(ba);
+            if (res instanceof String) {
+                return (String) res;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static int getAdapterConnectionState(BluetoothAdapter ba) {
+        try {
+            Method m = BluetoothAdapter.class.getMethod("getConnectionState");
+            Object res = m.invoke(ba);
+            if (res instanceof Integer) {
+                return ((Integer) res).intValue();
+            }
+        } catch (Throwable ignored) {
+        }
+        return BluetoothAdapter.STATE_DISCONNECTED;
+    }
+
+    private static Boolean invokeBoolMethod(BluetoothDevice dev, Method m) {
+        if (m == null) return null;
+        try {
+            Object res = m.invoke(dev);
+            if (res instanceof Boolean) {
+                return (Boolean) res;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     public static boolean isBluetoothPhoneConnected() {
         try {
             BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
             if (ba == null || !ba.isEnabled()) {
                 return false;
             }
-            // Guard each profile query individually: Android 4.4 throws IllegalArgumentException
-            // for profile IDs not supported by getProfileConnectionState() on API 19.
+            // 1. Gen5W / Broadcom direct HFP phone address check (works even when A2DP is disabled).
+            if (isValidBtAddress(getConnectedHfpAddr(ba))) {
+                return true;
+            }
+            // 2. Guard each profile query individually: Android 4.4 may throw or return 0
+            // for profile IDs not reported by getProfileConnectionState() on API 19.
             int[] profiles = {
                 BluetoothProfile.HEADSET,
                 BluetoothProfile.A2DP,
@@ -267,26 +316,50 @@ public class AutoLockBridgeService extends Service {
                     return true;
                 }
             }
-            // Check live ACL connection on bonded phone devices (detects HFP-only, PBAP, MAP,
-            // etc. even when A2DP media audio is disabled, while ignoring non-phone accessories).
+            // 3. Check live ACL connection on bonded phone devices using both Gen5W/Broadcom's
+            // BluetoothDevice.getAclState() and standard AOSP BluetoothDevice.isConnected().
+            int bondedPhones = 0;
+            int bondedNonPhones = 0;
+            boolean aclCheckSupported = false;
             Set<BluetoothDevice> bonded = ba.getBondedDevices();
             if (bonded != null && !bonded.isEmpty()) {
+                Method getAclStateMethod = null;
                 Method isConnMethod = null;
+                try {
+                    getAclStateMethod = BluetoothDevice.class.getMethod("getAclState");
+                } catch (Throwable ignored) {
+                }
                 try {
                     isConnMethod = BluetoothDevice.class.getMethod("isConnected");
                 } catch (Throwable ignored) {
                 }
-                if (isConnMethod != null) {
-                    for (BluetoothDevice dev : bonded) {
-                        if (!isPhoneDevice(dev)) continue;
-                        try {
-                            Object res = isConnMethod.invoke(dev);
-                            if (Boolean.TRUE.equals(res)) {
-                                return true;
-                            }
-                        } catch (Throwable ignored) {
+                for (BluetoothDevice dev : bonded) {
+                    if (!isPhoneDevice(dev)) {
+                        bondedNonPhones++;
+                        continue;
+                    }
+                    bondedPhones++;
+                    Boolean acl = invokeBoolMethod(dev, getAclStateMethod);
+                    if (acl != null) {
+                        aclCheckSupported = true;
+                        if (Boolean.TRUE.equals(acl)) {
+                            return true;
                         }
                     }
+                    Boolean conn = invokeBoolMethod(dev, isConnMethod);
+                    if (conn != null) {
+                        aclCheckSupported = true;
+                        if (Boolean.TRUE.equals(conn)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            // 4. Adapter-level STATE_CONNECTED fallback when only phones are bonded (or per-device
+            // ACL reflection is unavailable), avoiding false positives from non-phone accessories.
+            if (bondedPhones > 0 && (bondedNonPhones == 0 || !aclCheckSupported)) {
+                if (getAdapterConnectionState(ba) == BluetoothAdapter.STATE_CONNECTED) {
+                    return true;
                 }
             }
         } catch (Throwable ignored) {
