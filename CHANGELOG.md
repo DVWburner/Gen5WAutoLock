@@ -2,6 +2,16 @@
 
 All notable changes to **Timed Auto-Lock** (`gen5w.autolock`) are documented in this file.
 
+## [v1.7.1] — 2026-12-10
+
+### Fixed (Critical — Head-Unit `system_server` Reboot Fix)
+- **Eliminated `system_server` Crash (`bad array lengths`) on Digital Key / Modem Info Callbacks (Ioniq 6 & Gen5W):**
+  - Replaced our handwritten raw `Binder` (`onTransact`) listener in `AutoLockBridgeService` with a real concrete subclass of the vehicle's own `com.hkmc.bcm.IBCMListener$Stub` generated dynamically at runtime (`BcmStubDexGenerator.java` + `DexClassLoader`, cached per `ro.build.fingerprint`).
+  - Previously, `IBCMListener` callbacks with `inout`/`out` `byte[]` parameters (`onDigitalKeyDataChanged`, `onModemInfoChanged`) expected the listener's reply Parcel to write back the array; our raw `Binder` returned only `reply.writeNoException()`, causing `Parcel.readByteArray()` inside `system_server`'s `BCMService` to throw `RuntimeException: bad array lengths` and reboot the head unit.
+  - Now Hyundai/Mobis's own compiled `IBCMListener$Stub.onTransact()` handles 100% of Parcel reading and `inout`/`out` array write-backs for every callback on every firmware, while `registerBCMListener` / `unregisterBCMListener` call through `IBCMService$Stub$Proxy` directly (zero manual `Parcel` or `transact()` calls remain). Fails closed if Stub generation ever fails.
+
+---
+
 ## [v1.7.0] — 2026-12-09
 
 ### Security & Safety

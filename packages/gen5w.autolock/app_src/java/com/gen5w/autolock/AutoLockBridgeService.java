@@ -10,9 +10,7 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
-import android.os.Parcel;
 import android.os.ParcelUuid;
-import android.os.RemoteException;
 import android.os.SystemClock;
 import dalvik.system.PathClassLoader;
 import java.io.BufferedReader;
@@ -28,8 +26,10 @@ import java.util.Set;
 
 /**
  * Background bridge service that verifies the vehicle's live IBCMService AIDL interface
- * by reflection (never hardcoding transaction numbers), keeps BCM door/lock/ignition state
- * and Bluetooth connection state updated in /data/nemesis/autolock/.
+ * by reflection (never hardcoding transaction numbers), registers a real concrete subclass
+ * of the car's own IBCMListener$Stub (so Hyundai/Mobis's generated Stub.onTransact handles
+ * every callback's inout/out Parcel marshaling safely), and keeps door/lock/ignition and
+ * Bluetooth state updated in /data/nemesis/autolock/.
  */
 public class AutoLockBridgeService extends Service {
     public static final String BASE_DIR = "/data/nemesis/autolock";
@@ -54,7 +54,7 @@ public class AutoLockBridgeService extends Service {
     private static final int PROFILE_MAP_CLIENT = 18;
 
     private IBinder bcmService;
-    private Binder bcmListener;
+    private Object bcmListenerObj;
     private Binder bcmToken;
     private IBinder.DeathRecipient bcmDeathRecipient;
     private boolean bcmVerified = false;
@@ -64,14 +64,19 @@ public class AutoLockBridgeService extends Service {
     private int txGetIgn = -1;
     private int cbDoorAll = -1;
     private int cbIgnChanged = -1;
+    private ClassLoader bcmClassLoader = null;
+    private Class<?> bcmListenerIface = null;
+    private Class<?> bcmListenerStub = null;
     private Object bcmProxy = null;
+    private Method registerMethod = null;
+    private Method unregisterMethod = null;
     private Method getIgnMethod = null;
     private boolean ignPollDenied = false;
 
-    private int lastAnyCabinOpen = -1;
-    private int lastTrunkOpen = -1;
-    private int cabinEventSeq = 0;
-    private int allDoorEventSeq = 0;
+    private static int lastAnyCabinOpen = -1;
+    private static int lastTrunkOpen = -1;
+    private static int cabinEventSeq = 0;
+    private static int allDoorEventSeq = 0;
     private static String lastErrMsg = "";
     private static long lastErrTimeMs = 0L;
 
@@ -79,8 +84,8 @@ public class AutoLockBridgeService extends Service {
     private final Runnable pollRunnable = new Runnable() {
         @Override
         public void run() {
-            if (bcmListener == null || bcmService == null || !bcmService.isBinderAlive()) {
-                bcmListener = null;
+            if (bcmListenerObj == null || bcmService == null || !bcmService.isBinderAlive()) {
+                bcmListenerObj = null;
                 bcmService = null;
                 bcmProxy = null;
                 bcmVerified = false;
@@ -105,9 +110,11 @@ public class AutoLockBridgeService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (bcmListener == null || bcmService == null || !bcmService.isBinderAlive()) {
-            bcmListener = null;
+        if (bcmListenerObj == null || bcmService == null || !bcmService.isBinderAlive()) {
+            bcmListenerObj = null;
             bcmService = null;
+            bcmProxy = null;
+            bcmVerified = false;
             registerBcmListener();
         }
         return START_STICKY;
@@ -206,9 +213,54 @@ public class AutoLockBridgeService extends Service {
         writeString(FILE_BCM_TX, content);
     }
 
+    /** Called by the dynamically generated IBCMListener$Stub subclass. */
+    public static synchronized void onBcmDoorAllStateChanged(
+            int drvUnlock, int pasUnlock, int rlUnlock, int rrUnlock,
+            int drvOpen, int pasOpen, int rlOpen, int rrOpen,
+            int trunkOpen, int hoodState) {
+        try {
+            int allLocked = (drvUnlock == 0 && pasUnlock == 0
+                    && rlUnlock == 0 && rrUnlock == 0) ? 1 : 0;
+            int anyCabinOpen = (drvOpen == 1 || pasOpen == 1 || rlOpen == 1 || rrOpen == 1) ? 1 : 0;
+            int allCabinClosed = (anyCabinOpen == 0) ? 1 : 0;
+            if (lastAnyCabinOpen != -1) {
+                if (anyCabinOpen != lastAnyCabinOpen) {
+                    cabinEventSeq++;
+                    allDoorEventSeq++;
+                } else if (trunkOpen != lastTrunkOpen) {
+                    allDoorEventSeq++;
+                }
+            }
+            lastAnyCabinOpen = anyCabinOpen;
+            lastTrunkOpen = trunkOpen;
+            writeString(FILE_DOOR, anyCabinOpen + " " + allCabinClosed + " "
+                    + trunkOpen + " " + cabinEventSeq + " " + allDoorEventSeq + "\n");
+            writeString(FILE_LOCK_STATE, allLocked + " " + drvUnlock + " " + pasUnlock
+                    + " " + rlUnlock + " " + rrUnlock + "\n");
+        } catch (Throwable t) {
+            appendLogThrottled("BCM_DOOR_CB_ERR: " + t.getMessage());
+        }
+    }
+
+    /** Called by the dynamically generated IBCMListener$Stub subclass. */
+    public static synchronized void onBcmIgnitionChanged(int ignVal) {
+        try {
+            if (ignVal == 0 || ignVal == 1) {
+                writeIgnStateStatic(ignVal, "cb");
+            }
+        } catch (Throwable t) {
+            appendLogThrottled("BCM_IGN_CB_ERR: " + t.getMessage());
+        }
+    }
+
     private void recordBcmVerifyFailure(String reason) {
         bcmVerified = false;
         bcmProxy = null;
+        bcmClassLoader = null;
+        bcmListenerIface = null;
+        bcmListenerStub = null;
+        registerMethod = null;
+        unregisterMethod = null;
         getIgnMethod = null;
         txRegister = -1;
         txUnregister = -1;
@@ -264,6 +316,8 @@ public class AutoLockBridgeService extends Service {
                     new Class<?>[]{int.class}, null);
 
             Object proxy = svcStub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+            Method regM = svcIface.getDeclaredMethod("registerBCMListener", listenerIface, IBinder.class);
+            Method unregM = svcIface.getDeclaredMethod("unregisterBCMListener", listenerIface, IBinder.class);
             Method ignM = svcIface.getDeclaredMethod("getIGNStatus");
 
             txRegister = rReg;
@@ -272,11 +326,14 @@ public class AutoLockBridgeService extends Service {
             txGetIgn = rIgn;
             cbDoorAll = rCbDoor;
             cbIgnChanged = rCbIgn;
+            bcmClassLoader = cl;
+            bcmListenerIface = listenerIface;
+            bcmListenerStub = listenerStub;
             bcmProxy = proxy;
+            registerMethod = regM;
+            unregisterMethod = unregM;
             getIgnMethod = ignM;
             ignPollDenied = false;
-            bcmVerified = true;
-            writeVerifiedBcmTx();
             return true;
         } catch (Throwable t) {
             recordBcmVerifyFailure(t.getClass().getSimpleName() + ": " + t.getMessage());
@@ -284,7 +341,7 @@ public class AutoLockBridgeService extends Service {
         }
     }
 
-    private void writeIgnState(int ignVal, String src) {
+    private static void writeIgnStateStatic(int ignVal, String src) {
         long nowSec = System.currentTimeMillis() / 1000L;
         writeString(FILE_IGN_STATE, ignVal + " " + nowSec + " " + src + " " + readBootId() + "\n");
     }
@@ -298,10 +355,10 @@ public class AutoLockBridgeService extends Service {
             if (res instanceof Integer) {
                 int v = ((Integer) res).intValue();
                 if (v == 0 || v == 1) {
-                    writeIgnState(v, "poll");
+                    writeIgnStateStatic(v, "poll");
                 }
             } else if (res instanceof Boolean) {
-                writeIgnState(((Boolean) res).booleanValue() ? 1 : 0, "poll");
+                writeIgnStateStatic(((Boolean) res).booleanValue() ? 1 : 0, "poll");
             }
         } catch (Throwable t) {
             Throwable cause = t.getCause() != null ? t.getCause() : t;
@@ -313,7 +370,7 @@ public class AutoLockBridgeService extends Service {
     }
 
     private void registerBcmListener() {
-        if (bcmListener != null) return;
+        if (bcmListenerObj != null) return;
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
             bcmService = (IBinder) sm.getMethod("getService", String.class)
@@ -321,74 +378,24 @@ public class AutoLockBridgeService extends Service {
             if (bcmService == null) {
                 return;
             }
-            // Fail closed: never transact unless interface descriptor, method signatures,
-            // and TRANSACTION_* codes are verified on this car's own framework.
+            // Fail closed: never register unless interface descriptor, method signatures,
+            // TRANSACTION_* codes, and real IBCMListener$Stub subclass all verify cleanly.
             if (!resolveAndVerifyBcm(bcmService)) {
                 bcmService = null;
                 return;
             }
 
-            final int doorCbCode = cbDoorAll;
-            final int ignCbCode = cbIgnChanged;
+            // Generate & instantiate a real concrete subclass of the car's own IBCMListener$Stub
+            // so Hyundai/Mobis's generated Stub.onTransact() handles every inout/out Parcel safely.
+            Object listenerInstance = BcmStubDexGenerator.createListener(
+                    this, bcmClassLoader, bcmListenerIface, bcmListenerStub);
             bcmToken = new Binder();
-            bcmListener = new Binder() {
-                @Override
-                protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
-                        throws RemoteException {
-                    if (code == INTERFACE_TRANSACTION) {
-                        reply.writeString(BCM_LISTENER_IFACE);
-                        return true;
-                    }
-                    try {
-                        data.enforceInterface(BCM_LISTENER_IFACE);
-                        if (code == doorCbCode) { // onDoorAllStateChanged(10 ints)
-                            int drvUnlock = data.readInt(); // 0 = locked, 1 = unlocked
-                            int pasUnlock = data.readInt();
-                            int rlUnlock = data.readInt();
-                            int rrUnlock = data.readInt();
-                            int drvOpen = data.readInt();
-                            int pasOpen = data.readInt();
-                            int rlOpen = data.readInt();
-                            int rrOpen = data.readInt();
-                            int trunkOpen = data.readInt();
-                            data.readInt(); // hoodState
-                            int allLocked = (drvUnlock == 0 && pasUnlock == 0
-                                    && rlUnlock == 0 && rrUnlock == 0) ? 1 : 0;
-                            int anyCabinOpen = (drvOpen == 1 || pasOpen == 1 || rlOpen == 1 || rrOpen == 1) ? 1 : 0;
-                            int allCabinClosed = (anyCabinOpen == 0) ? 1 : 0;
-                            if (lastAnyCabinOpen != -1) {
-                                if (anyCabinOpen != lastAnyCabinOpen) {
-                                    cabinEventSeq++;
-                                    allDoorEventSeq++;
-                                } else if (trunkOpen != lastTrunkOpen) {
-                                    allDoorEventSeq++;
-                                }
-                            }
-                            lastAnyCabinOpen = anyCabinOpen;
-                            lastTrunkOpen = trunkOpen;
-                            writeString(FILE_DOOR, anyCabinOpen + " " + allCabinClosed + " "
-                                    + trunkOpen + " " + cabinEventSeq + " " + allDoorEventSeq + "\n");
-                            writeString(FILE_LOCK_STATE, allLocked + " " + drvUnlock + " " + pasUnlock
-                                    + " " + rlUnlock + " " + rrUnlock + "\n");
-                        } else if (ignCbCode > 0 && code == ignCbCode) { // onIgnitionChanged(int)
-                            int ignVal = data.readInt();
-                            if (ignVal == 0 || ignVal == 1) {
-                                writeIgnState(ignVal, "cb");
-                            }
-                        }
-                        if (reply != null) reply.writeNoException();
-                        return true;
-                    } catch (Throwable t) {
-                        appendLogThrottled("BCM_CB_ERR code=" + code + ": " + t.getMessage());
-                        return super.onTransact(code, data, reply, flags);
-                    }
-                }
-            };
+
             bcmDeathRecipient = new IBinder.DeathRecipient() {
                 @Override
                 public void binderDied() {
                     handler.post(() -> {
-                        bcmListener = null;
+                        bcmListenerObj = null;
                         bcmService = null;
                         bcmProxy = null;
                         bcmVerified = false;
@@ -400,54 +407,39 @@ public class AutoLockBridgeService extends Service {
                 bcmService.linkToDeath(bcmDeathRecipient, 0);
             } catch (Throwable ignored) {
             }
-            Parcel data = Parcel.obtain();
-            Parcel reply = Parcel.obtain();
-            try {
-                data.writeInterfaceToken(BCM_IFACE);
-                data.writeStrongBinder(bcmListener);
-                data.writeStrongBinder(bcmToken);
-                bcmService.transact(txRegister, data, reply, 0);
-                reply.readException();
-                appendLog("BRIDGE_SVC: BCM verified & listener registered (reg=" + txRegister
-                        + ", unreg=" + txUnregister + ", lock=" + txLockDoor + ", ign=" + txGetIgn
-                        + ", cbDoor=" + cbDoorAll + ", cbIgn=" + cbIgnChanged + ")");
-                pollIgnFromApp();
-            } finally {
-                reply.recycle();
-                data.recycle();
-            }
+
+            registerMethod.invoke(bcmProxy, listenerInstance, bcmToken);
+            bcmListenerObj = listenerInstance;
+            bcmVerified = true;
+            writeVerifiedBcmTx();
+            appendLog("BRIDGE_SVC: BCM verified & Stub listener registered (reg=" + txRegister
+                    + ", unreg=" + txUnregister + ", lock=" + txLockDoor + ", ign=" + txGetIgn
+                    + ", cbDoor=" + cbDoorAll + ", cbIgn=" + cbIgnChanged + ")");
+            pollIgnFromApp();
         } catch (Throwable t) {
-            appendLogThrottled("BRIDGE_SVC_ERR: " + t.getClass().getSimpleName() + ": " + t.getMessage());
-            bcmListener = null;
-            bcmVerified = false;
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            recordBcmVerifyFailure("Stub listener init failed: "
+                    + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+            bcmListenerObj = null;
+            bcmService = null;
         }
     }
 
     private void unregisterBcmListener() {
-        if (bcmService == null || bcmListener == null) return;
+        if (bcmService == null || bcmListenerObj == null) return;
         try {
             if (bcmDeathRecipient != null) {
                 bcmService.unlinkToDeath(bcmDeathRecipient, 0);
             }
         } catch (Throwable ignored) {
         }
-        if (txUnregister < IBinder.FIRST_CALL_TRANSACTION) {
-            bcmListener = null;
-            return;
-        }
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
         try {
-            data.writeInterfaceToken(BCM_IFACE);
-            data.writeStrongBinder(bcmListener);
-            data.writeStrongBinder(bcmToken);
-            bcmService.transact(txUnregister, data, reply, 0);
-            reply.readException();
+            if (bcmProxy != null && unregisterMethod != null) {
+                unregisterMethod.invoke(bcmProxy, bcmListenerObj, bcmToken);
+            }
         } catch (Throwable ignored) {
         } finally {
-            reply.recycle();
-            data.recycle();
-            bcmListener = null;
+            bcmListenerObj = null;
         }
     }
 

@@ -308,7 +308,7 @@ bcm_ready=0
 last_bcm_warn=""
 bcm_verified_logged=0
 
-log_msg "autolock-daemon started (v1.7.0)"
+log_msg "autolock-daemon started (v1.7.1)"
 
 # Ensure Android bridge service is running so BCM verification, door/ign state & BT stay updated
 am startservice -n com.gen5w.autolock/.AutoLockBridgeService >/dev/null 2>&1 || true

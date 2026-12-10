@@ -1,4 +1,4 @@
-# Timed Auto-Lock (`gen5w.autolock`) — v1.7.0
+# Timed Auto-Lock (`gen5w.autolock`) — v1.7.1
 
 > **AI-Generated Project Notice:** This project (including its Android application, root daemon script, icons, and packaging tools) is **AI-generated**.
 
@@ -69,8 +69,8 @@ IN NO EVENT SHALL THE AUTHOR(S) OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES
 Install `gen5w.autolock` (**Timed Auto-Lock**) via the [NEMESIS Package Store](https://xwtk.cloud/services/nemesis/).
 
 ### Option 2: USB Drive (`NEMESIS.data`)
-1. Download **`gen5w.autolock-1.7.0-USB.zip`** from the [**v1.7.0 Release**](../../releases/tag/v1.7.0) (contains both `NEMESIS.data` and `gen5w.autolock-1.7.0.zip`), or copy both files from [`dist/autolock-installer/`](dist/autolock-installer/).
-2. Extract both `NEMESIS.data` and `gen5w.autolock-1.7.0.zip` to the root of a FAT32/exFAT USB drive.
+1. Download **`gen5w.autolock-1.7.1-USB.zip`** from the [**v1.7.1 Release**](../../releases/tag/v1.7.1) (contains both `NEMESIS.data` and `gen5w.autolock-1.7.1.zip`), or copy both files from [`dist/autolock-installer/`](dist/autolock-installer/).
+2. Extract both `NEMESIS.data` and `gen5w.autolock-1.7.1.zip` to the root of a FAT32/exFAT USB drive.
 3. Insert the USB drive into your NEMESIS-equipped Gen5W head unit to install.
 
 ### First-Time Activation
@@ -89,6 +89,6 @@ python scripts/build_package.py
 
 Outputs:
 - `packages/gen5w.autolock/app/Gen5WAutoLock.apk`
-- `dist/autolock-installer/gen5w.autolock-1.7.0.zip`
-- `dist/autolock-installer/gen5w.autolock-1.7.0-USB.zip`
+- `dist/autolock-installer/gen5w.autolock-1.7.1.zip`
+- `dist/autolock-installer/gen5w.autolock-1.7.1-USB.zip`
 - `dist/autolock-installer/NEMESIS.data`
