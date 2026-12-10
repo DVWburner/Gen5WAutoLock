@@ -15,10 +15,16 @@ CFG_USE_TIMER="$BASE/use_timer"
 LEGACY_REQUIRE_PHONE="$BASE/require_phone"
 DOOR_FILE="$BASE/door_state"
 LOCK_STATE_FILE="$BASE/lock_state"
+IGN_STATE_FILE="$BASE/ign_state"
+BCM_TX_FILE="$BASE/bcm_tx"
 BT_CONN_FILE="$BASE/bt_connected"
 WIFI_STATE_FILE="$BASE/wifi_state"
 STATUS_FILE="$BASE/status"
 LOCAL_LOG="$BASE/autolock.log"
+
+CUR_BOOT_ID=""
+[ -f /proc/sys/kernel/random/boot_id ] && read -r CUR_BOOT_ID < /proc/sys/kernel/random/boot_id 2>/dev/null
+CUR_FP=$(getprop ro.build.fingerprint 2>/dev/null)
 
 [ -f "$CFG_ENABLED" ] || echo "0" > "$CFG_ENABLED"
 [ -f "$CFG_DELAY" ] || echo "10" > "$CFG_DELAY"
@@ -226,6 +232,63 @@ trim_log() {
     fi
 }
 
+is_pos_int() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+        0) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+load_verified_bcm() {
+    bcm_ready=0
+    bcm_ok=""
+    bcm_boot=""
+    bcm_fp=""
+    bcm_iface=""
+    bcm_reason=""
+    tx_lock=""
+    tx_ign=""
+    if [ ! -f "$BCM_TX_FILE" ]; then
+        bcm_reason="waiting_for_bridge"
+        return 1
+    fi
+    while IFS='=' read -r k v; do
+        case "$k" in
+            ok) bcm_ok="$v" ;;
+            boot_id) bcm_boot="$v" ;;
+            fp) bcm_fp="$v" ;;
+            iface) bcm_iface="$v" ;;
+            tx_lock) tx_lock="$v" ;;
+            tx_ign) tx_ign="$v" ;;
+            reason) bcm_reason="$v" ;;
+        esac
+    done < "$BCM_TX_FILE" 2>/dev/null
+
+    if [ "$bcm_ok" != "1" ]; then
+        [ -z "$bcm_reason" ] && bcm_reason="verify_failed"
+        return 1
+    fi
+    if [ "$bcm_iface" != "com.hkmc.bcm.IBCMService" ]; then
+        bcm_reason="bad_iface"
+        return 1
+    fi
+    if [ -n "$CUR_FP" ] && [ "$bcm_fp" != "$CUR_FP" ]; then
+        bcm_reason="stale_firmware_fp"
+        return 1
+    fi
+    if [ -n "$CUR_BOOT_ID" ] && [ "$bcm_boot" != "$CUR_BOOT_ID" ]; then
+        bcm_reason="stale_boot_id"
+        return 1
+    fi
+    if ! is_pos_int "$tx_lock" || ! is_pos_int "$tx_ign"; then
+        bcm_reason="invalid_tx_codes"
+        return 1
+    fi
+    bcm_ready=1
+    return 0
+}
+
 # Initialize state
 prev_ign="-1"
 ign_off_since=0
@@ -241,10 +304,13 @@ last_wifi_ip="none"
 wifi_fail_streak=0
 last_ign_off_hb=0
 svc_check_tick=0
+bcm_ready=0
+last_bcm_warn=""
+bcm_verified_logged=0
 
-log_msg "autolock-daemon started (v1.6.7)"
+log_msg "autolock-daemon started (v1.7.0)"
 
-# Ensure Android bridge service is running so door_state & bt_connected stay updated
+# Ensure Android bridge service is running so BCM verification, door/ign state & BT stay updated
 am startservice -n com.gen5w.autolock/.AutoLockBridgeService >/dev/null 2>&1 || true
 
 while true; do
@@ -314,19 +380,79 @@ while true; do
         case "$bt_raw" in 1) bt_conn=1 ;; *) bt_conn=0 ;; esac
     fi
 
-    # Read IGN status (1 = ON, 0 = OFF; preserve previous on transient IPC failure)
-    ign_raw=$(service call com.hkmc.micom.bcm 17 2>&1)
-    case "$ign_raw" in
-        *00000001*) ign=1 ;;
-        *00000000*) ign=0 ;;
-        *)
-            if [ "$prev_ign" != "-1" ]; then
-                ign="$prev_ign"
-            else
-                ign=0
+    # Require fresh, boot+firmware-scoped BCM AIDL verification from AutoLockBridgeService.
+    # Fail closed: never invoke any BCM transaction code unless verified on this boot.
+    load_verified_bcm
+    if [ "$bcm_ready" != "1" ]; then
+        if [ "$bcm_reason" != "$last_bcm_warn" ]; then
+            last_bcm_warn="$bcm_reason"
+            log_msg "BCM_UNVERIFIED: Refusing BCM calls (reason=$bcm_reason)"
+        fi
+        bcm_state="bcm_unverified"
+        [ "$bcm_ok" = "0" ] && bcm_state="bcm_incompatible"
+        {
+            echo "ign=0"
+            echo "enabled=$enabled"
+            echo "delay=$delay"
+            echo "ignore_hatch=$ignore_hatch"
+            echo "use_wifi=$use_wifi"
+            echo "use_bt=$use_bt"
+            echo "use_timer=$use_timer"
+            echo "phone=none"
+            echo "wifi=$wifi_conn"
+            echo "bt=$bt_conn"
+            echo "locked=0"
+            echo "bcm_ok=0"
+            echo "state=$bcm_state"
+            echo "updated=$now"
+        } > "$STATUS_FILE.tmp"
+        chmod 666 "$STATUS_FILE.tmp" 2>/dev/null
+        mv "$STATUS_FILE.tmp" "$STATUS_FILE" 2>/dev/null
+        sleep 1
+        continue
+    fi
+    if [ "$bcm_verified_logged" = "0" ]; then
+        bcm_verified_logged=1
+        last_bcm_warn=""
+        log_msg "BCM_VERIFIED: Using resolved IBCMService codes (tx_lock=$tx_lock, tx_ign=$tx_ign)"
+    fi
+
+    # Read IGN status: prefer app-side ign_state (onIgnitionChanged + typed getIGNStatus).
+    # Only fall back to root service call with the verified tx_ign and strict Parcel matching.
+    ign_found=0
+    if [ -f "$IGN_STATE_FILE" ]; then
+        ign_f_val=""
+        ign_f_ts=""
+        ign_f_src=""
+        ign_f_boot=""
+        read -r ign_f_val ign_f_ts ign_f_src ign_f_boot < "$IGN_STATE_FILE" 2>/dev/null
+        if [ "$ign_f_val" = "0" ] || [ "$ign_f_val" = "1" ]; then
+            if [ -z "$CUR_BOOT_ID" ] || [ "$ign_f_boot" = "$CUR_BOOT_ID" ]; then
+                case "$ign_f_ts" in
+                    ''|*[!0-9]*) ign_age=9999 ;;
+                    *) ign_age=$((now - ign_f_ts)) ;;
+                esac
+                if [ "$ign_f_src" = "cb" ] || [ "$ign_age" -le 15 ]; then
+                    ign="$ign_f_val"
+                    ign_found=1
+                fi
             fi
-            ;;
-    esac
+        fi
+    fi
+    if [ "$ign_found" = "0" ]; then
+        ign_raw=$(service call com.hkmc.micom.bcm "$tx_ign" 2>&1)
+        case "$ign_raw" in
+            *"Result: Parcel(00000000 00000001"*) ign=1 ;;
+            *"Result: Parcel(00000000 00000000"*) ign=0 ;;
+            *)
+                if [ "$prev_ign" != "-1" ]; then
+                    ign="$prev_ign"
+                else
+                    ign=0
+                fi
+                ;;
+        esac
+    fi
 
     # Keep active session phone updated while IGN is ON (priority: Wi-Fi > BT, with 5s Wi-Fi hysteresis)
     if [ "$ign" = "1" ]; then
@@ -543,12 +669,43 @@ while true; do
                                     cycle_done_state="already_locked"
                                     countdown_str="already_locked_at_+${elapsed}s"
                                 else
-                                    log_msg "ACTION: Locking doors at +${elapsed}s (phone=$session_phone, triggers=${use_wifi}/${use_bt}/${use_timer}, wifi_fail=$wifi_fail_streak, bt=$bt_conn, trunk=$trunk_now, ignore_hatch=$ignore_hatch, lock=${drv_u_now}/${pas_u_now}/${rl_u_now}/${rr_u_now})"
-                                    res=$(service call com.hkmc.micom.bcm 5 i32 1 2>&1 | one_line)
-                                    log_msg "RESULT: lockDoor(true) -> $res"
+                                    log_msg "ACTION: Locking doors at +${elapsed}s (tx_lock=$tx_lock, phone=$session_phone, triggers=${use_wifi}/${use_bt}/${use_timer}, wifi_fail=$wifi_fail_streak, bt=$bt_conn, trunk=$trunk_now, ignore_hatch=$ignore_hatch, lock=${drv_u_now}/${pas_u_now}/${rl_u_now}/${rr_u_now})"
+                                    res=$(service call com.hkmc.micom.bcm "$tx_lock" i32 1 2>&1 | one_line)
+                                    log_msg "RESULT: lockDoor(true) [tx=$tx_lock] -> $res"
+                                    # Post-lock physical confirmation: wait up to 3s for BCM lock_state to confirm all doors locked
+                                    confirmed_lock=0
+                                    v_sec=0
+                                    while [ "$v_sec" -lt 3 ]; do
+                                        sleep 1
+                                        v_sec=$((v_sec + 1))
+                                        all_locked_chk=0
+                                        drv_u_chk=1
+                                        pas_u_chk=1
+                                        rl_u_chk=1
+                                        rr_u_chk=1
+                                        if [ -f "$LOCK_STATE_FILE" ]; then
+                                            read -r all_locked_chk drv_u_chk pas_u_chk rl_u_chk rr_u_chk < "$LOCK_STATE_FILE" 2>/dev/null
+                                        fi
+                                        if [ "$all_locked_chk" = "1" ]; then
+                                            confirmed_lock=1
+                                            all_locked=1
+                                            drv_u="$drv_u_chk"
+                                            pas_u="$pas_u_chk"
+                                            rl_u="$rl_u_chk"
+                                            rr_u="$rr_u_chk"
+                                            break
+                                        fi
+                                    done
                                     locked_this_cycle=1
-                                    cycle_done_state="locked"
-                                    countdown_str="locked_at_+${elapsed}s"
+                                    if [ "$confirmed_lock" = "1" ]; then
+                                        log_msg "CONFIRMED: Doors physically locked at +${v_sec}s (lock=${drv_u}/${pas_u}/${rl_u}/${rr_u})"
+                                        cycle_done_state="locked"
+                                        countdown_str="locked_at_+${elapsed}s"
+                                    else
+                                        log_msg "WARN: lockDoor(true) returned but doors remain UNLOCKED after 3s (lock=${drv_u_chk}/${pas_u_chk}/${rl_u_chk}/${rr_u_chk}) - vehicle BCM/IBU may not accept AVN lockDoor"
+                                        cycle_done_state="lock_unconfirmed"
+                                        countdown_str="lock_unconfirmed_+${elapsed}s"
+                                    fi
                                 fi
                             fi
                         fi
@@ -581,6 +738,7 @@ while true; do
         echo "wifi=$wifi_conn"
         echo "bt=$bt_conn"
         echo "locked=$all_locked"
+        echo "bcm_ok=1"
         echo "state=$countdown_str"
         echo "updated=$now"
     } > "$STATUS_FILE.tmp"

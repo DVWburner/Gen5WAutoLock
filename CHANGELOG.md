@@ -2,6 +2,20 @@
 
 All notable changes to **Timed Auto-Lock** (`gen5w.autolock`) are documented in this file.
 
+## [v1.7.0] — 2026-12-09
+
+### Security & Safety
+- **Dynamic BCM AIDL Resolution & Fail-Closed Safety (Fixes Issue #5):** Removed all hardcoded `com.hkmc.micom.bcm` Binder transaction numbers (`1`, `2`, `5`, `17`, and callback code `2`) from both `AutoLockBridgeService.java` and `daemon.sh`.
+  - At startup, `AutoLockBridgeService` verifies `INTERFACE_TRANSACTION` (`getInterfaceDescriptor() == "com.hkmc.bcm.IBCMService"`) against the live head unit and dynamically reflects `IBCMService$Stub` and `IBCMListener$Stub` from the car's own framework to validate exact method parameter signatures and resolve `TRANSACTION_*` codes for `registerBCMListener`, `unregisterBCMListener`, `lockDoor(boolean)`, `getIGNStatus()`, `onDoorAllStateChanged(10 ints)`, and `onIgnitionChanged(int)`.
+  - Writes verified codes to `/data/nemesis/autolock/bcm_tx` scoped to the current kernel `boot_id` and `ro.build.fingerprint`; if any check fails or the file is stale after a firmware update, both the bridge service and `daemon.sh` **fail closed** (no BCM calls are sent) and `MainActivity` displays an incompatible-firmware safety banner.
+- **App-Side Ignition Tracking & Strict Parcel Parsing:** Moved ignition state monitoring into `AutoLockBridgeService` (`onIgnitionChanged` callback + typed `getIGNStatus()` proxy -> `/data/nemesis/autolock/ign_state`, boot-scoped), eliminating the 1-second root `service call` polling loop in `daemon.sh`. Tightened the daemon fallback parser to require exact `Result: Parcel(00000000 00000001` / `00000000 00000000` headers instead of loose `*00000000*` matching.
+
+### Fixed
+- **Post-Lock Physical Confirmation:** After invoking the resolved `lockDoor(true)` transaction, `daemon.sh` now checks BCM `lock_state` for up to 3 seconds and logs `CONFIRMED` (`state=locked`) only when all four cabin doors actually report locked, or logs `WARN` (`state=lock_unconfirmed`) if the API call returned without physically locking the doors (allowing clear diagnosis on vehicles whose BCM/IBU does not honor AVN lock commands).
+- **KitKat UI Crash on Exit / Back (`SecurityException: getTasks()`):** Declared `android.permission.GET_TASKS` in `AndroidManifest.xml` (normal permission on API 19) and added a `safeExit()` / `onBackPressed()` fallback in `MainActivity.java` to prevent crashes in Mobis's modified `ActivityManagerService.finishActivity()` on firmwares such as `DL3.KOR.0000.V039.001.260902`.
+
+---
+
 ## [v1.6.7] — 2026-12-01
 
 ### Fixed

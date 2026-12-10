@@ -29,7 +29,7 @@ import java.io.FileReader;
 import java.io.FileWriter;
 
 public class MainActivity extends Activity {
-    public static final String APP_VERSION = "v1.6.7";
+    public static final String APP_VERSION = "v1.7.0";
 
     private static final String BASE_DIR = "/data/nemesis/autolock";
     private static final String FILE_ENABLED = BASE_DIR + "/enabled";
@@ -41,6 +41,7 @@ public class MainActivity extends Activity {
     private static final String FILE_LEGACY_REQUIRE_PHONE = BASE_DIR + "/require_phone";
     private static final String FILE_WIFI_STATE = BASE_DIR + "/wifi_state";
     private static final String FILE_BT_CONN = BASE_DIR + "/bt_connected";
+    private static final String FILE_BCM_TX = BASE_DIR + "/bcm_tx";
 
     private static final int MIN_DELAY_SEC = 5;
     private static final int MAX_DELAY_SEC = 20;
@@ -62,6 +63,8 @@ public class MainActivity extends Activity {
     private boolean rawWifiConnected = false;
     private boolean rawBtConnected = false;
     private int detectedPhoneType = PHONE_NONE;
+    private boolean bcmIncompatible = false;
+    private String bcmErrorReason = "";
 
     private FrameLayout disclaimerOverlay;
     private LinearLayout mainContainer;
@@ -78,6 +81,8 @@ public class MainActivity extends Activity {
     private LinearLayout flowCard;
     private LinearLayout flowActiveRow;
     private LinearLayout flowDisabledRow;
+    private TextView flowDisabledTitle;
+    private TextView flowDisabledSub;
     private TextView stepTimerTitle;
     private LinearLayout stepPhonePanel;
     private View stepPhoneArrow;
@@ -171,6 +176,34 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onBackPressed() {
+        safeExit();
+    }
+
+    private void safeExit() {
+        try {
+            finish();
+        } catch (SecurityException e) {
+            try {
+                if (!moveTaskToBack(true)) {
+                    Intent home = new Intent(Intent.ACTION_MAIN);
+                    home.addCategory(Intent.CATEGORY_HOME);
+                    home.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(home);
+                }
+            } catch (Throwable ignored) {
+                try {
+                    Intent home = new Intent(Intent.ACTION_MAIN);
+                    home.addCategory(Intent.CATEGORY_HOME);
+                    home.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(home);
+                } catch (Throwable ignored2) {
+                }
+            }
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         handler.removeCallbacks(disclaimerTick);
         handler.removeCallbacks(hideSavedBadge);
@@ -239,7 +272,7 @@ public class MainActivity extends Activity {
         exitBtn.setTextColor(0xFFCBD5E1);
         exitBtn.setBackground(makeRoundedBg(0xFF1E293B, 0xFF334155, 10, 1));
         exitBtn.setPadding(dp(26), dp(12), dp(26), dp(12));
-        exitBtn.setOnClickListener(v -> finish());
+        exitBtn.setOnClickListener(v -> safeExit());
         LinearLayout.LayoutParams exitLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         exitLp.rightMargin = dp(16);
@@ -322,7 +355,7 @@ public class MainActivity extends Activity {
         exitBtn.setTextColor(0xFFE2E8F0);
         exitBtn.setBackground(makeRoundedBg(0xFF1E293B, 0xFF334155, 8, 1));
         exitBtn.setPadding(dp(20), dp(8), dp(20), dp(8));
-        exitBtn.setOnClickListener(v -> finish());
+        exitBtn.setOnClickListener(v -> safeExit());
         header.addView(exitBtn);
 
         container.addView(header);
@@ -381,19 +414,19 @@ public class MainActivity extends Activity {
         LinearLayout offTextCol = new LinearLayout(this);
         offTextCol.setOrientation(LinearLayout.VERTICAL);
 
-        TextView offTitle = new TextView(this);
-        offTitle.setText("Timed Auto-Lock is Switched OFF \u2014 Doors will NOT lock automatically");
-        offTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        offTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        offTitle.setTextColor(0xFFFCA5A5);
-        offTextCol.addView(offTitle);
+        flowDisabledTitle = new TextView(this);
+        flowDisabledTitle.setText("Timed Auto-Lock is Switched OFF \u2014 Doors will NOT lock automatically");
+        flowDisabledTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        flowDisabledTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        flowDisabledTitle.setTextColor(0xFFFCA5A5);
+        offTextCol.addView(flowDisabledTitle);
 
-        TextView offSub = new TextView(this);
-        offSub.setText("Turn on the Master Auto-Lock switch below to re-enable walk-away locking.");
-        offSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        offSub.setTextColor(0xFFCBD5E1);
-        offSub.setPadding(0, dp(3), 0, 0);
-        offTextCol.addView(offSub);
+        flowDisabledSub = new TextView(this);
+        flowDisabledSub.setText("Turn on the Master Auto-Lock switch below to re-enable walk-away locking.");
+        flowDisabledSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        flowDisabledSub.setTextColor(0xFFCBD5E1);
+        flowDisabledSub.setPadding(0, dp(3), 0, 0);
+        offTextCol.addView(flowDisabledSub);
 
         flowDisabledRow.addView(offTextCol, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
@@ -737,7 +770,20 @@ public class MainActivity extends Activity {
 
     private void updateWorkflowPanels() {
         if (flowCard != null && flowActiveRow != null && flowDisabledRow != null) {
-            if (masterEnabled) {
+            if (bcmIncompatible) {
+                flowActiveRow.setVisibility(View.GONE);
+                flowDisabledRow.setVisibility(View.VISIBLE);
+                flowCard.setBackground(makeRoundedBg(0xFF1F161A, 0xFFEF4444, 14, 1));
+                if (flowDisabledTitle != null) {
+                    flowDisabledTitle.setText("Incompatible BCM Firmware \u2014 Auto-Lock Paused for Safety");
+                }
+                if (flowDisabledSub != null) {
+                    String detail = (bcmErrorReason != null && !bcmErrorReason.isEmpty())
+                            ? " (" + bcmErrorReason + ")" : "";
+                    flowDisabledSub.setText("Could not verify IBCMService on this head unit" + detail
+                            + ". No BCM commands will be sent.");
+                }
+            } else if (masterEnabled) {
                 flowActiveRow.setVisibility(View.VISIBLE);
                 flowDisabledRow.setVisibility(View.GONE);
                 flowCard.setBackground(makeRoundedBg(0xFF161B22, 0xFF263040, 14, 1));
@@ -745,6 +791,12 @@ public class MainActivity extends Activity {
                 flowActiveRow.setVisibility(View.GONE);
                 flowDisabledRow.setVisibility(View.VISIBLE);
                 flowCard.setBackground(makeRoundedBg(0xFF1F161A, 0xFFEF4444, 14, 1));
+                if (flowDisabledTitle != null) {
+                    flowDisabledTitle.setText("Timed Auto-Lock is Switched OFF \u2014 Doors will NOT lock automatically");
+                }
+                if (flowDisabledSub != null) {
+                    flowDisabledSub.setText("Turn on the Master Auto-Lock switch below to re-enable walk-away locking.");
+                }
             }
         }
         if (stepTimerTitle != null) {
@@ -795,6 +847,22 @@ public class MainActivity extends Activity {
         if (!btConn && useBt && AutoLockBridgeService.isBluetoothPhoneConnected()) {
             btConn = true;
         }
+
+        boolean badBcm = false;
+        String badReason = "";
+        String bcmRaw = readString(FILE_BCM_TX);
+        if (!bcmRaw.isEmpty()) {
+            String[] lines = bcmRaw.split("\\r?\\n");
+            for (String line : lines) {
+                if ("ok=0".equals(line.trim())) {
+                    badBcm = true;
+                } else if (line.startsWith("reason=")) {
+                    badReason = line.substring("reason=".length()).trim();
+                }
+            }
+        }
+        bcmIncompatible = badBcm;
+        bcmErrorReason = badReason;
 
         rawWifiConnected = wifiConn;
         rawBtConnected = btConn;

@@ -7,13 +7,19 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothProfile;
 import android.content.Intent;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.ParcelUuid;
 import android.os.RemoteException;
+import android.os.SystemClock;
+import dalvik.system.PathClassLoader;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileReader;
 import java.io.FileWriter;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -21,15 +27,24 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Background bridge service that keeps BCM door state and Bluetooth connection
- * state updated in /data/nemesis/autolock/ even when MainActivity is closed.
+ * Background bridge service that verifies the vehicle's live IBCMService AIDL interface
+ * by reflection (never hardcoding transaction numbers), keeps BCM door/lock/ignition state
+ * and Bluetooth connection state updated in /data/nemesis/autolock/.
  */
 public class AutoLockBridgeService extends Service {
     public static final String BASE_DIR = "/data/nemesis/autolock";
     public static final String FILE_DOOR = BASE_DIR + "/door_state";
     public static final String FILE_LOCK_STATE = BASE_DIR + "/lock_state";
+    public static final String FILE_IGN_STATE = BASE_DIR + "/ign_state";
+    public static final String FILE_BCM_TX = BASE_DIR + "/bcm_tx";
     public static final String FILE_BT_CONN = BASE_DIR + "/bt_connected";
     public static final String FILE_LOG = BASE_DIR + "/autolock.log";
+
+    private static final String BCM_SERVICE_NAME = "com.hkmc.micom.bcm";
+    private static final String BCM_IFACE = "com.hkmc.bcm.IBCMService";
+    private static final String BCM_STUB = "com.hkmc.bcm.IBCMService$Stub";
+    private static final String BCM_LISTENER_IFACE = "com.hkmc.bcm.IBCMListener";
+    private static final String BCM_LISTENER_STUB = "com.hkmc.bcm.IBCMListener$Stub";
 
     private static final int PROFILE_PBAP = 6;
     private static final int PROFILE_MAP = 9;
@@ -42,6 +57,17 @@ public class AutoLockBridgeService extends Service {
     private Binder bcmListener;
     private Binder bcmToken;
     private IBinder.DeathRecipient bcmDeathRecipient;
+    private boolean bcmVerified = false;
+    private int txRegister = -1;
+    private int txUnregister = -1;
+    private int txLockDoor = -1;
+    private int txGetIgn = -1;
+    private int cbDoorAll = -1;
+    private int cbIgnChanged = -1;
+    private Object bcmProxy = null;
+    private Method getIgnMethod = null;
+    private boolean ignPollDenied = false;
+
     private int lastAnyCabinOpen = -1;
     private int lastTrunkOpen = -1;
     private int cabinEventSeq = 0;
@@ -56,7 +82,14 @@ public class AutoLockBridgeService extends Service {
             if (bcmListener == null || bcmService == null || !bcmService.isBinderAlive()) {
                 bcmListener = null;
                 bcmService = null;
+                bcmProxy = null;
+                bcmVerified = false;
                 registerBcmListener();
+            } else if (bcmVerified) {
+                if (!new File(FILE_BCM_TX).exists()) {
+                    writeVerifiedBcmTx();
+                }
+                pollIgnFromApp();
             }
             updateBluetoothState();
             handler.postDelayed(this, 1000);
@@ -92,27 +125,223 @@ public class AutoLockBridgeService extends Service {
         super.onDestroy();
     }
 
+    private static String readBootId() {
+        File f = new File("/proc/sys/kernel/random/boot_id");
+        if (f.exists()) {
+            try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+                String line = br.readLine();
+                if (line != null && !line.trim().isEmpty()) {
+                    return line.trim();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return "boot_" + ((System.currentTimeMillis() - SystemClock.elapsedRealtime()) / 60000L);
+    }
+
+    private static ClassLoader getBcmClassLoader() {
+        ClassLoader base = AutoLockBridgeService.class.getClassLoader();
+        try {
+            Class.forName(BCM_STUB, false, base);
+            return base;
+        } catch (Throwable ignored) {
+        }
+        File autoJar = new File("/system/framework/automotive.jar");
+        if (autoJar.exists()) {
+            try {
+                ClassLoader pcl = new PathClassLoader(autoJar.getAbsolutePath(), base);
+                Class.forName(BCM_STUB, false, pcl);
+                return pcl;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static int resolveMethodTx(Class<?> ifaceCls, Class<?> stubCls, String methodName,
+            Class<?>[] expectedParams, Class<?>[] allowedReturns) throws Exception {
+        Method m = ifaceCls.getDeclaredMethod(methodName, expectedParams);
+        if (allowedReturns != null && allowedReturns.length > 0) {
+            Class<?> ret = m.getReturnType();
+            boolean okRet = false;
+            for (Class<?> c : allowedReturns) {
+                if (ret == c) {
+                    okRet = true;
+                    break;
+                }
+            }
+            if (!okRet) {
+                throw new NoSuchMethodException(methodName + " unexpected return " + ret.getName());
+            }
+        }
+        Field f = stubCls.getDeclaredField("TRANSACTION_" + methodName);
+        f.setAccessible(true);
+        int code = f.getInt(null);
+        if (code < IBinder.FIRST_CALL_TRANSACTION) {
+            throw new IllegalStateException("Invalid tx code for " + methodName + ": " + code);
+        }
+        return code;
+    }
+
+    private static int tryResolveMethodTx(Class<?> ifaceCls, Class<?> stubCls, String methodName,
+            Class<?>[] expectedParams, Class<?>[] allowedReturns) {
+        try {
+            return resolveMethodTx(ifaceCls, stubCls, methodName, expectedParams, allowedReturns);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private void writeVerifiedBcmTx() {
+        String content = "ok=1\n"
+                + "boot_id=" + readBootId() + "\n"
+                + "fp=" + (Build.FINGERPRINT != null ? Build.FINGERPRINT : "") + "\n"
+                + "iface=" + BCM_IFACE + "\n"
+                + "tx_register=" + txRegister + "\n"
+                + "tx_unregister=" + txUnregister + "\n"
+                + "tx_lock=" + txLockDoor + "\n"
+                + "tx_ign=" + txGetIgn + "\n"
+                + "cb_door_all=" + cbDoorAll + "\n"
+                + "cb_ign=" + cbIgnChanged + "\n";
+        writeString(FILE_BCM_TX, content);
+    }
+
+    private void recordBcmVerifyFailure(String reason) {
+        bcmVerified = false;
+        bcmProxy = null;
+        getIgnMethod = null;
+        txRegister = -1;
+        txUnregister = -1;
+        txLockDoor = -1;
+        txGetIgn = -1;
+        cbDoorAll = -1;
+        cbIgnChanged = -1;
+        String clean = reason == null ? "unknown" : reason.replace('\n', ' ').replace('\r', ' ');
+        String content = "ok=0\n"
+                + "boot_id=" + readBootId() + "\n"
+                + "fp=" + (Build.FINGERPRINT != null ? Build.FINGERPRINT : "") + "\n"
+                + "reason=" + clean + "\n";
+        writeString(FILE_BCM_TX, content);
+        appendLogThrottled("BCM_VERIFY_FAIL: " + clean);
+    }
+
+    private boolean resolveAndVerifyBcm(IBinder binder) {
+        try {
+            // 1. Live INTERFACE_TRANSACTION check against com.hkmc.micom.bcm
+            String desc = binder.getInterfaceDescriptor();
+            if (!BCM_IFACE.equals(desc)) {
+                recordBcmVerifyFailure("Unexpected interface descriptor: " + desc);
+                return false;
+            }
+
+            // 2. Load IBCMService / IBCMListener & their AIDL Stubs from the car's own framework
+            ClassLoader cl = getBcmClassLoader();
+            if (cl == null) {
+                recordBcmVerifyFailure("Missing " + BCM_STUB + " in framework");
+                return false;
+            }
+            Class<?> svcIface = Class.forName(BCM_IFACE, false, cl);
+            Class<?> svcStub = Class.forName(BCM_STUB, false, cl);
+            Class<?> listenerIface = Class.forName(BCM_LISTENER_IFACE, false, cl);
+            Class<?> listenerStub = Class.forName(BCM_LISTENER_STUB, false, cl);
+
+            // 3. Verify exact method signatures & resolve TRANSACTION_* constants dynamically
+            Class<?>[] tenInts = {
+                int.class, int.class, int.class, int.class, int.class,
+                int.class, int.class, int.class, int.class, int.class
+            };
+            int rReg = resolveMethodTx(svcIface, svcStub, "registerBCMListener",
+                    new Class<?>[]{listenerIface, IBinder.class}, null);
+            int rUnreg = resolveMethodTx(svcIface, svcStub, "unregisterBCMListener",
+                    new Class<?>[]{listenerIface, IBinder.class}, null);
+            int rLock = resolveMethodTx(svcIface, svcStub, "lockDoor",
+                    new Class<?>[]{boolean.class}, null);
+            int rIgn = resolveMethodTx(svcIface, svcStub, "getIGNStatus",
+                    new Class<?>[0], new Class<?>[]{int.class, boolean.class});
+            int rCbDoor = resolveMethodTx(listenerIface, listenerStub, "onDoorAllStateChanged",
+                    tenInts, null);
+            int rCbIgn = tryResolveMethodTx(listenerIface, listenerStub, "onIgnitionChanged",
+                    new Class<?>[]{int.class}, null);
+
+            Object proxy = svcStub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+            Method ignM = svcIface.getDeclaredMethod("getIGNStatus");
+
+            txRegister = rReg;
+            txUnregister = rUnreg;
+            txLockDoor = rLock;
+            txGetIgn = rIgn;
+            cbDoorAll = rCbDoor;
+            cbIgnChanged = rCbIgn;
+            bcmProxy = proxy;
+            getIgnMethod = ignM;
+            ignPollDenied = false;
+            bcmVerified = true;
+            writeVerifiedBcmTx();
+            return true;
+        } catch (Throwable t) {
+            recordBcmVerifyFailure(t.getClass().getSimpleName() + ": " + t.getMessage());
+            return false;
+        }
+    }
+
+    private void writeIgnState(int ignVal, String src) {
+        long nowSec = System.currentTimeMillis() / 1000L;
+        writeString(FILE_IGN_STATE, ignVal + " " + nowSec + " " + src + " " + readBootId() + "\n");
+    }
+
+    private void pollIgnFromApp() {
+        if (ignPollDenied || !bcmVerified || bcmProxy == null || getIgnMethod == null) {
+            return;
+        }
+        try {
+            Object res = getIgnMethod.invoke(bcmProxy);
+            if (res instanceof Integer) {
+                int v = ((Integer) res).intValue();
+                if (v == 0 || v == 1) {
+                    writeIgnState(v, "poll");
+                }
+            } else if (res instanceof Boolean) {
+                writeIgnState(((Boolean) res).booleanValue() ? 1 : 0, "poll");
+            }
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            if (cause instanceof SecurityException) {
+                ignPollDenied = true;
+                appendLogThrottled("BRIDGE_SVC: getIGNStatus denied for app UID; using callback/daemon fallback");
+            }
+        }
+    }
+
     private void registerBcmListener() {
         if (bcmListener != null) return;
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
             bcmService = (IBinder) sm.getMethod("getService", String.class)
-                    .invoke(null, "com.hkmc.micom.bcm");
+                    .invoke(null, BCM_SERVICE_NAME);
             if (bcmService == null) {
                 return;
             }
+            // Fail closed: never transact unless interface descriptor, method signatures,
+            // and TRANSACTION_* codes are verified on this car's own framework.
+            if (!resolveAndVerifyBcm(bcmService)) {
+                bcmService = null;
+                return;
+            }
+
+            final int doorCbCode = cbDoorAll;
+            final int ignCbCode = cbIgnChanged;
             bcmToken = new Binder();
             bcmListener = new Binder() {
                 @Override
                 protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
                         throws RemoteException {
                     if (code == INTERFACE_TRANSACTION) {
-                        reply.writeString("com.hkmc.bcm.IBCMListener");
+                        reply.writeString(BCM_LISTENER_IFACE);
                         return true;
                     }
                     try {
-                        data.enforceInterface("com.hkmc.bcm.IBCMListener");
-                        if (code == 2) { // onDoorAllStateChanged(10 ints)
+                        data.enforceInterface(BCM_LISTENER_IFACE);
+                        if (code == doorCbCode) { // onDoorAllStateChanged(10 ints)
                             int drvUnlock = data.readInt(); // 0 = locked, 1 = unlocked
                             int pasUnlock = data.readInt();
                             int rlUnlock = data.readInt();
@@ -141,6 +370,11 @@ public class AutoLockBridgeService extends Service {
                                     + trunkOpen + " " + cabinEventSeq + " " + allDoorEventSeq + "\n");
                             writeString(FILE_LOCK_STATE, allLocked + " " + drvUnlock + " " + pasUnlock
                                     + " " + rlUnlock + " " + rrUnlock + "\n");
+                        } else if (ignCbCode > 0 && code == ignCbCode) { // onIgnitionChanged(int)
+                            int ignVal = data.readInt();
+                            if (ignVal == 0 || ignVal == 1) {
+                                writeIgnState(ignVal, "cb");
+                            }
                         }
                         if (reply != null) reply.writeNoException();
                         return true;
@@ -156,6 +390,8 @@ public class AutoLockBridgeService extends Service {
                     handler.post(() -> {
                         bcmListener = null;
                         bcmService = null;
+                        bcmProxy = null;
+                        bcmVerified = false;
                         appendLogThrottled("BRIDGE_SVC: BCM binder died; scheduling reconnect");
                     });
                 }
@@ -167,12 +403,15 @@ public class AutoLockBridgeService extends Service {
             Parcel data = Parcel.obtain();
             Parcel reply = Parcel.obtain();
             try {
-                data.writeInterfaceToken("com.hkmc.bcm.IBCMService");
+                data.writeInterfaceToken(BCM_IFACE);
                 data.writeStrongBinder(bcmListener);
                 data.writeStrongBinder(bcmToken);
-                bcmService.transact(1, data, reply, 0);
+                bcmService.transact(txRegister, data, reply, 0);
                 reply.readException();
-                appendLog("BRIDGE_SVC: BCM listener registered");
+                appendLog("BRIDGE_SVC: BCM verified & listener registered (reg=" + txRegister
+                        + ", unreg=" + txUnregister + ", lock=" + txLockDoor + ", ign=" + txGetIgn
+                        + ", cbDoor=" + cbDoorAll + ", cbIgn=" + cbIgnChanged + ")");
+                pollIgnFromApp();
             } finally {
                 reply.recycle();
                 data.recycle();
@@ -180,6 +419,7 @@ public class AutoLockBridgeService extends Service {
         } catch (Throwable t) {
             appendLogThrottled("BRIDGE_SVC_ERR: " + t.getClass().getSimpleName() + ": " + t.getMessage());
             bcmListener = null;
+            bcmVerified = false;
         }
     }
 
@@ -191,13 +431,17 @@ public class AutoLockBridgeService extends Service {
             }
         } catch (Throwable ignored) {
         }
+        if (txUnregister < IBinder.FIRST_CALL_TRANSACTION) {
+            bcmListener = null;
+            return;
+        }
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
-            data.writeInterfaceToken("com.hkmc.bcm.IBCMService");
+            data.writeInterfaceToken(BCM_IFACE);
             data.writeStrongBinder(bcmListener);
             data.writeStrongBinder(bcmToken);
-            bcmService.transact(2, data, reply, 0);
+            bcmService.transact(txUnregister, data, reply, 0);
             reply.readException();
         } catch (Throwable ignored) {
         } finally {
