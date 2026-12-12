@@ -2,6 +2,16 @@
 
 All notable changes to **Timed Auto-Lock** (`gen5w.autolock`) are documented in this file.
 
+## [v1.7.2] — 2026-12-11
+
+### Changed (Safety)
+- **Deprecated & Disabled Timer Fallback (Phone Connection Now Always Required):**
+  - Permanently disabled timer-only / fallback locking across both `MainActivity` and `daemon.sh` regardless of any previously saved `use_timer` or legacy `require_phone` setting.
+  - Greyed out and disabled the **Timer Fallback** checkbox in the settings UI with an inline explanation: *"This option has been deprecated. Phone connection is now required for Auto-Lock."*
+  - If no enabled phone (Wi-Fi or Bluetooth) is detected, auto-locking will never occur (`SKIP_LOCK`). Users upgrading from a previous timer-only configuration are automatically migrated back to `Wi-Fi` + `Bluetooth` triggers, and the UI guardrail ensures at least one phone trigger remains selected.
+
+---
+
 ## [v1.7.1] — 2026-12-10
 
 ### Fixed (Critical — Head-Unit `system_server` Reboot Fix)

@@ -1,4 +1,4 @@
-# Timed Auto-Lock (`gen5w.autolock`) — v1.7.1
+# Timed Auto-Lock (`gen5w.autolock`) — v1.7.2
 
 > **AI-Generated Project Notice:** This project (including its Android application, root daemon script, icons, and packaging tools) is **AI-generated**.
 
@@ -37,10 +37,10 @@ IN NO EVENT SHALL THE AUTHOR(S) OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES
 2. **Driver & Passengers Exit:** Waits for a door to open and then for all doors to close.
    - **Ignore Hatchback Being Open (Default ON):** When checked, the rear hatch / power tailgate is ignored by the timer. When unchecked, the timer waits for the rear hatch to close as well.
 3. **Configurable Delay (`5–20s`):** Counts down your chosen delay (`5` to `20` seconds, default `10s`) after the last door closes.
-4. **Selectable Lock Triggers (Priority: `Wi-Fi > Bluetooth > Timer Fallback`):**
+4. **Selectable Phone Lock Triggers (Priority: `Wi-Fi > Bluetooth` — Phone Required):**
    - **Wi-Fi (`Default ON`):** Monitors Wireless CarPlay / Android Auto peers (`p2p*` / `wlan0`) and holds off locking after the timer until your phone drops out of range (~15–20 ft outside the car). Uncheck this if you keep a dedicated CarPlay/AA device inside the car or connect the head unit to home Wi-Fi in your driveway.
-   - **Bluetooth (`Default ON`):** Monitors connected Bluetooth phones (`HEADSET` / `A2DP` / `A2DP_SINK` / `HEADSET_CLIENT` / `Major.PHONE`) and waits until Bluetooth disconnects.
-   - **Timer Fallback (`Default OFF`):** When checked, allows locking on the timer alone if no enabled phone is detected (or pure timer-only mode when both Wi-Fi and Bluetooth are unchecked). When unchecked, at least one enabled phone must be detected and disconnect before locking.
+   - **Bluetooth (`Default ON`):** Monitors connected Bluetooth phones (Gen5W HFP / ACL / standard profiles) and waits until Bluetooth disconnects.
+   - **Timer Fallback (`Deprecated / Disabled`):** Permanently disabled for safety. A connected phone (Wi-Fi or Bluetooth) is always required — if no phone is detected, auto-locking will not occur.
 5. **Final Safety Check & Lock:** Verifies all monitored doors are still closed and checks that the vehicle is not already locked before issuing `IBCMService.lockDoor(true)`.
 
 ---
@@ -48,11 +48,11 @@ IN NO EVENT SHALL THE AUTHOR(S) OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES
 ## Interface & Controls
 
 - **8-Second Safety Notice on Launch:** Requires reading and acknowledging the key fob lockout warning before accessing settings and enabling auto-lock.
-- **Dynamic Logic Workflow Display:** Updates live on screen to reflect whether Master Auto-Lock is **ON** or **OFF**, your delay setting, hatchback preference, enabled lock triggers (`Wi-Fi`, `Bluetooth`, `Timer Fallback`), and currently detected phone connection.
-- **Live Trigger Status Box:** Live green/cyan/amber/red indicator showing the active trigger priority (`Active Triggers: Wi-Fi > Bluetooth`, etc.) and current detection state (`Wi-Fi Direct Phone Connected`, `Bluetooth Phone Connected`, `Timer Only Mode (Phone Ignored)`, `No Phone Detected — Timer Fallback`, or `No Phone Detected — Required to Lock`).
+- **Dynamic Logic Workflow Display:** Updates live on screen to reflect whether Master Auto-Lock is **ON** or **OFF**, your delay setting, hatchback preference, enabled phone triggers (`Wi-Fi`, `Bluetooth`), and currently detected phone connection.
+- **Live Trigger Status Box:** Live green/red indicator showing the active trigger priority (`Active Triggers: Wi-Fi > Bluetooth (Phone Required)`, etc.) and current detection state (`Wi-Fi Direct Phone Connected`, `Bluetooth Phone Connected`, or `No Phone Detected — Required to Lock`).
 - **Large Touch Delay Stepper (`-` / `+`):** Adjust lock delay from `5s` to `20s` with instant `✓ Saved` confirmation.
 - **Master Auto-Lock Switch (Default OFF) & Background Service:** Starts **OFF** on fresh install so you must acknowledge the safety notice before activating auto-lock; toggle **ON** or **OFF** anytime on the settings page without uninstalling. Continues monitoring in the background after you tap **Exit**.
-- **Trigger & Hatch Checkboxes:** Independently toggle **Wi-Fi** *(default ON)*, **Bluetooth** *(default ON)*, **Timer Fallback** *(default OFF)* (with a guardrail keeping at least 1 trigger selected), and **Ignore Hatchback being open** *(default ON)*.
+- **Trigger & Hatch Checkboxes:** Independently toggle **Wi-Fi** *(default ON)*, **Bluetooth** *(default ON)* (with a guardrail keeping at least 1 phone trigger selected), and **Ignore Hatchback being open** *(default ON)*. **Timer Fallback** is greyed out and permanently disabled.
 
 ---
 
@@ -69,8 +69,8 @@ IN NO EVENT SHALL THE AUTHOR(S) OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES
 Install `gen5w.autolock` (**Timed Auto-Lock**) via the [NEMESIS Package Store](https://xwtk.cloud/services/nemesis/).
 
 ### Option 2: USB Drive (`NEMESIS.data`)
-1. Download **`gen5w.autolock-1.7.1-USB.zip`** from the [**v1.7.1 Release**](../../releases/tag/v1.7.1) (contains both `NEMESIS.data` and `gen5w.autolock-1.7.1.zip`), or copy both files from [`dist/autolock-installer/`](dist/autolock-installer/).
-2. Extract both `NEMESIS.data` and `gen5w.autolock-1.7.1.zip` to the root of a FAT32/exFAT USB drive.
+1. Download **`gen5w.autolock-1.7.2-USB.zip`** from the [**v1.7.2 Release**](../../releases/tag/v1.7.2) (contains both `NEMESIS.data` and `gen5w.autolock-1.7.2.zip`), or copy both files from [`dist/autolock-installer/`](dist/autolock-installer/).
+2. Extract both `NEMESIS.data` and `gen5w.autolock-1.7.2.zip` to the root of a FAT32/exFAT USB drive.
 3. Insert the USB drive into your NEMESIS-equipped Gen5W head unit to install.
 
 ### First-Time Activation
@@ -89,6 +89,6 @@ python scripts/build_package.py
 
 Outputs:
 - `packages/gen5w.autolock/app/Gen5WAutoLock.apk`
-- `dist/autolock-installer/gen5w.autolock-1.7.1.zip`
-- `dist/autolock-installer/gen5w.autolock-1.7.1-USB.zip`
+- `dist/autolock-installer/gen5w.autolock-1.7.2.zip`
+- `dist/autolock-installer/gen5w.autolock-1.7.2-USB.zip`
 - `dist/autolock-installer/NEMESIS.data`
