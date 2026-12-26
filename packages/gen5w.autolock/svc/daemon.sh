@@ -2,6 +2,9 @@
 export PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin
 export LD_LIBRARY_PATH=/vendor/lib:/system/lib
 
+# Build variant flag: 0 = Standard/Store (phone required), 1 = GitHub Timer Edition
+ALLOW_TIMER_FALLBACK=0
+
 BASE="/data/nemesis/autolock"
 mkdir -p "$BASE"
 chmod 777 "$BASE"
@@ -31,8 +34,24 @@ CUR_FP=$(getprop ro.build.fingerprint 2>/dev/null)
 [ -f "$CFG_IGNORE_HATCH" ] || echo "1" > "$CFG_IGNORE_HATCH"
 [ -f "$CFG_USE_WIFI" ] || echo "1" > "$CFG_USE_WIFI"
 [ -f "$CFG_USE_BT" ] || echo "1" > "$CFG_USE_BT"
-# Timer Fallback is deprecated: unconditionally enforce use_timer=0 (phone connection required)
-echo "0" > "$CFG_USE_TIMER"
+if [ "$ALLOW_TIMER_FALLBACK" = "1" ]; then
+    if [ ! -f "$CFG_USE_TIMER" ]; then
+        if [ -f "$LEGACY_REQUIRE_PHONE" ]; then
+            legacy_req=""
+            read -r legacy_req < "$LEGACY_REQUIRE_PHONE" 2>/dev/null
+            if [ "$legacy_req" = "0" ]; then
+                echo "1" > "$CFG_USE_TIMER"
+            else
+                echo "0" > "$CFG_USE_TIMER"
+            fi
+        else
+            echo "0" > "$CFG_USE_TIMER"
+        fi
+    fi
+else
+    # Standard edition: Timer Fallback is deprecated; unconditionally enforce use_timer=0
+    echo "0" > "$CFG_USE_TIMER"
+fi
 [ -f "$DOOR_FILE" ] || echo "0 1 0" > "$DOOR_FILE"
 [ -f "$LOCK_STATE_FILE" ] || echo "0 1 1 1 1" > "$LOCK_STATE_FILE"
 [ -f "$BT_CONN_FILE" ] || echo "0" > "$BT_CONN_FILE"
@@ -297,7 +316,11 @@ bcm_ready=0
 last_bcm_warn=""
 bcm_verified_logged=0
 
-log_msg "autolock-daemon started (v1.7.2)"
+if [ "$ALLOW_TIMER_FALLBACK" = "1" ]; then
+    log_msg "autolock-daemon started (v1.7.2-timer)"
+else
+    log_msg "autolock-daemon started (v1.7.2)"
+fi
 
 # Ensure Android bridge service is running so BCM verification, door/ign state & BT stay updated
 am startservice -n com.gen5w.autolock/.AutoLockBridgeService >/dev/null 2>&1 || true
@@ -329,13 +352,24 @@ while true; do
     case "$ignore_hatch" in 0) ignore_hatch=0 ;; *) ignore_hatch=1 ;; esac
     case "$use_wifi" in 0) use_wifi=0 ;; *) use_wifi=1 ;; esac
     case "$use_bt" in 0) use_bt=0 ;; *) use_bt=1 ;; esac
-    # Timer Fallback is deprecated: always force use_timer=0 and require at least one phone trigger
-    use_timer=0
-    if [ "$use_wifi" = "0" ] && [ "$use_bt" = "0" ]; then
-        use_wifi=1
-        use_bt=1
-        echo "1" > "$CFG_USE_WIFI" 2>/dev/null
-        echo "1" > "$CFG_USE_BT" 2>/dev/null
+    if [ "$ALLOW_TIMER_FALLBACK" = "1" ]; then
+        [ -f "$CFG_USE_TIMER" ] && read -r use_timer < "$CFG_USE_TIMER" 2>/dev/null
+        case "$use_timer" in 1) use_timer=1 ;; *) use_timer=0 ;; esac
+        if [ "$use_wifi" = "0" ] && [ "$use_bt" = "0" ] && [ "$use_timer" = "0" ]; then
+            use_wifi=1
+            use_bt=1
+            echo "1" > "$CFG_USE_WIFI" 2>/dev/null
+            echo "1" > "$CFG_USE_BT" 2>/dev/null
+        fi
+    else
+        # Standard edition: always force use_timer=0 and require at least one phone trigger
+        use_timer=0
+        if [ "$use_wifi" = "0" ] && [ "$use_bt" = "0" ]; then
+            use_wifi=1
+            use_bt=1
+            echo "1" > "$CFG_USE_WIFI" 2>/dev/null
+            echo "1" > "$CFG_USE_BT" 2>/dev/null
+        fi
     fi
     case "$delay" in ''|*[!0-9]*) delay=10 ;; esac
     [ "$delay" -lt 5 ] && delay=5
@@ -609,8 +643,8 @@ while true; do
                 elapsed=$((now - door_closed_since))
                 rem=$((delay - elapsed))
                 if [ "$rem" -le 0 ]; then
-                    if [ "$session_phone" = "none" ]; then
-                        log_msg "SKIP_LOCK: No enabled phone detected at +${elapsed}s (phone required; triggers=${use_wifi}/${use_bt}/0, wifi=$wifi_conn, bt=$bt_conn)"
+                    if [ "$session_phone" = "none" ] && { [ "$ALLOW_TIMER_FALLBACK" != "1" ] || [ "$use_timer" != "1" ]; }; then
+                        log_msg "SKIP_LOCK: No enabled phone detected at +${elapsed}s (phone required; triggers=${use_wifi}/${use_bt}/${use_timer}, wifi=$wifi_conn, bt=$bt_conn)"
                         locked_this_cycle=1
                         cycle_done_state="skipped_no_phone"
                         countdown_str="skipped_no_phone_+${elapsed}s"

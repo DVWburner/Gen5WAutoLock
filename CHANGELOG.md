@@ -10,6 +10,10 @@ All notable changes to **Timed Auto-Lock** (`gen5w.autolock`) are documented in 
   - Greyed out and disabled the **Timer Fallback** checkbox in the settings UI with an inline explanation: *"This option has been deprecated. Phone connection is now required for Auto-Lock."*
   - If no enabled phone (Wi-Fi or Bluetooth) is detected, auto-locking will never occur (`SKIP_LOCK`). Users upgrading from a previous timer-only configuration are automatically migrated back to `Wi-Fi` + `Bluetooth` triggers, and the UI guardrail ensures at least one phone trigger remains selected.
 
+### Added
+- **GitHub-Only Timer Edition (`gen5w.autolock-1.7.2-timer-USB.zip`):** Added an opt-in Timer Edition built alongside every release on GitHub only (not published on the NEMESIS App Store; manual USB updates required). It includes all `v1.7.2` fixes and features while re-enabling the `Timer Fallback` trigger (`Wi-Fi > Bluetooth > Timer Fallback`) for users who rely on wired CarPlay or non-paired drivers and accept the higher lockout risk.
+- **Read-Only BCM Diagnostic Tool (`tools/diagnostics/gen5w-bcm-diag-USB.zip`):** Added a safe, read-only USB diagnostic script to capture `/data/nemesis/autolock` state, live `IBCMService`/`IBCMListener` AIDL signatures, and read-only BCM getter output for troubleshooting unsupported vehicle firmwares.
+
 ---
 
 ## [v1.7.1] — 2026-12-10

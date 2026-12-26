@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and validate the gen5w.autolock NEMESIS package and USB installer bundle."""
+"""Build and validate gen5w.autolock NEMESIS packages (Standard + GitHub-only Timer Edition)."""
 from __future__ import annotations
 
 import re
@@ -11,6 +11,7 @@ SHORT_MAX = 64
 DETAIL_MAX = 256
 VER_RE = re.compile(r"^\d+(\.\d+)*$")
 ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
+TIMER_APK = ROOT / "build" / "gen5w_autolock_timer" / "Gen5WAutoLock-timer.apk"
 
 
 def parse_ini(text: str) -> dict[tuple[str, str], str]:
@@ -81,13 +82,13 @@ def parse_ini(text: str) -> dict[tuple[str, str], str]:
     return out
 
 
-def validate(meta_path: Path) -> list[str]:
+def validate_text(text: str, label: str) -> list[str]:
     """Returns warnings; raises SystemExit on errors the head unit would reject."""
     warnings: list[str] = []
     try:
-        kv = parse_ini(meta_path.read_bytes().decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as e:
-        raise SystemExit(f"{meta_path}: {e}")
+        kv = parse_ini(text)
+    except ValueError as e:
+        raise SystemExit(f"{label}: {e}")
 
     def get(key: str) -> str | None:
         return kv.get(("nemesis", key))
@@ -107,8 +108,16 @@ def validate(meta_path: Path) -> list[str]:
         if val is not None and len(val) > limit:
             errors.append(f"{key} is {len(val)} characters (max {limit})")
     if errors:
-        raise SystemExit(f"{meta_path}: " + "; ".join(errors))
+        raise SystemExit(f"{label}: " + "; ".join(errors))
     return warnings
+
+
+def validate(meta_path: Path) -> list[str]:
+    try:
+        text = meta_path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SystemExit(f"{meta_path}: {e}")
+    return validate_text(text, str(meta_path))
 
 
 def normalize_lf(path: Path) -> bytes:
@@ -116,13 +125,39 @@ def normalize_lf(path: Path) -> bytes:
     return path.read_bytes().replace(b"\r\n", b"\n")
 
 
-def build_zip(pkg_dir: Path, out_zip: Path) -> None:
+def make_timer_nemesis_data(std_text: str) -> str:
+    """Produce NEMESIS.data for the GitHub-only Timer Edition (keeping numeric package-version)."""
+    out_lines = []
+    for line in std_text.replace("\r\n", "\n").splitlines():
+        if line.startswith("name="):
+            out_lines.append("name=Timed Auto-Lock (Timer Edition)")
+        elif line.startswith("short-desc="):
+            out_lines.append('short-desc="GitHub-only build with Timer Fallback re-enabled."')
+        elif line.startswith("detailed-desc="):
+            out_lines.append(
+                'detailed-desc="GitHub-only manual build with Timer Fallback enabled (Wi-Fi > BT > Timer). '
+                'Not published on NEMESIS Store. DOES NOT CHECK IF FOB IS STILL IN CAR. Use at your own risk."'
+            )
+        else:
+            out_lines.append(line)
+    return "\n".join(out_lines) + "\n"
+
+
+def build_zip(pkg_dir: Path, out_zip: Path, timer_variant: bool = False) -> None:
     meta = pkg_dir / "NEMESIS.data"
     if not meta.is_file():
         raise SystemExit(f"Missing {meta}")
 
-    for warning in validate(meta):
-        print(f"warning: {meta}: {warning}")
+    std_meta_text = meta.read_bytes().decode("utf-8")
+    if timer_variant:
+        if not TIMER_APK.is_file():
+            raise SystemExit(f"Missing timer APK at {TIMER_APK}; run scripts/build_apk.py first")
+        timer_meta_text = make_timer_nemesis_data(std_meta_text)
+        validate_text(timer_meta_text, f"{meta} (timer variant)")
+    else:
+        for warning in validate(meta):
+            print(f"warning: {meta}: {warning}")
+        timer_meta_text = None
 
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -132,9 +167,20 @@ def build_zip(pkg_dir: Path, out_zip: Path) -> None:
             rel = p.relative_to(pkg_dir).as_posix()
             if rel.startswith("app_src/"):
                 continue
+            if timer_variant and rel == "app/Gen5WAutoLock.apk":
+                zf.write(TIMER_APK, rel)
+                continue
             info = zipfile.ZipInfo(rel)
             if p.suffix in {".sh", ".data"} or p.name == "NEMESIS.data":
-                data = normalize_lf(p)
+                if timer_variant and rel == "NEMESIS.data" and timer_meta_text is not None:
+                    data = timer_meta_text.encode("utf-8")
+                elif timer_variant and rel == "svc/daemon.sh":
+                    raw = normalize_lf(p).decode("utf-8")
+                    if "ALLOW_TIMER_FALLBACK=0" not in raw:
+                        raise SystemExit("svc/daemon.sh missing ALLOW_TIMER_FALLBACK=0 marker")
+                    data = raw.replace("ALLOW_TIMER_FALLBACK=0", "ALLOW_TIMER_FALLBACK=1", 1).encode("utf-8")
+                else:
+                    data = normalize_lf(p)
                 mode = 0o755 if p.suffix == ".sh" else 0o644
                 info.external_attr = (0o100000 | mode) << 16
                 zf.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
@@ -147,22 +193,41 @@ def main() -> None:
     pkg_dir = ROOT / "packages" / "gen5w.autolock"
     meta = parse_ini((pkg_dir / "NEMESIS.data").read_bytes().decode("utf-8"))
     ver = meta.get(("nemesis", "package-version")) or "1.0.0"
-    zip_name = f"gen5w.autolock-{ver}.zip"
 
     inst = ROOT / "dist" / "autolock-installer"
-    pkg_zip = inst / zip_name
-    build_zip(pkg_dir, pkg_zip)
+
+    # 1. Standard Edition (NEMESIS App Store + GitHub)
+    std_zip_name = f"gen5w.autolock-{ver}.zip"
+    std_pkg_zip = inst / std_zip_name
+    build_zip(pkg_dir, std_pkg_zip, timer_variant=False)
+
     installer_data = inst / "NEMESIS.data"
     installer_data.write_bytes(
-        f"[nemesis]\nversion=1.0\ntype=install\npath={zip_name}\n".encode("utf-8")
+        f"[nemesis]\nversion=1.0\ntype=install\npath={std_zip_name}\n".encode("utf-8")
     )
     print(f"Wrote {installer_data}")
 
-    usb_zip = inst / f"gen5w.autolock-{ver}-USB.zip"
-    with zipfile.ZipFile(usb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    std_usb_zip = inst / f"gen5w.autolock-{ver}-USB.zip"
+    with zipfile.ZipFile(std_usb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(installer_data, "NEMESIS.data")
-        zf.write(pkg_zip, zip_name)
-    print(f"Wrote {usb_zip} ({usb_zip.stat().st_size} bytes)")
+        zf.write(std_pkg_zip, std_zip_name)
+    print(f"Wrote {std_usb_zip} ({std_usb_zip.stat().st_size} bytes)")
+
+    # 2. GitHub-Only Timer Edition (NOT published on NEMESIS App Store)
+    timer_zip_name = f"gen5w.autolock-{ver}-timer.zip"
+    timer_pkg_zip = inst / timer_zip_name
+    build_zip(pkg_dir, timer_pkg_zip, timer_variant=True)
+
+    timer_installer_bytes = (
+        f"[nemesis]\nversion=1.0\ntype=install\npath={timer_zip_name}\n"
+    ).encode("utf-8")
+    timer_usb_zip = inst / f"gen5w.autolock-{ver}-timer-USB.zip"
+    with zipfile.ZipFile(timer_usb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zi_nem = zipfile.ZipInfo("NEMESIS.data")
+        zi_nem.external_attr = (0o100000 | 0o644) << 16
+        zf.writestr(zi_nem, timer_installer_bytes, compress_type=zipfile.ZIP_DEFLATED)
+        zf.write(timer_pkg_zip, timer_zip_name)
+    print(f"Wrote {timer_usb_zip} ({timer_usb_zip.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":

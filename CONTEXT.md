@@ -99,12 +99,13 @@ Interface descriptor: `com.hkmc.bcm.IBCMListener`
 
 ---
 
-## 5. Building the Package
+## 5. Building the Package & Dual Release Policy
 From `f:\Antigravity Projects\Gen5WAutoLock`:
 ```powershell
 python scripts/build_apk.py
 python scripts/build_package.py
 ```
-This produces the ready-to-install NEMESIS USB files in:
-- `dist/autolock-installer/gen5w.autolock-1.0.0.zip`
-- `dist/autolock-installer/NEMESIS.data`
+**Release Policy (Required for ALL releases `v1.7.2+`):**
+Every release MUST build and upload **both** variants to GitHub Releases:
+1. **Standard Edition (NEMESIS App Store + GitHub):** `gen5w.autolock-<ver>.zip`, `gen5w.autolock-<ver>-USB.zip`, and `NEMESIS.data` — `Timer Fallback` permanently disabled/greyed out (`BuildVariant.TIMER_FALLBACK_ENABLED = false`, `ALLOW_TIMER_FALLBACK=0`); phone connection required.
+2. **Timer Edition (GitHub Releases ONLY — NEVER submitted to NEMESIS App Store):** `gen5w.autolock-<ver>-timer.zip` and `gen5w.autolock-<ver>-timer-USB.zip` — identical latest fixes with `Timer Fallback` re-enabled (`BuildVariant.TIMER_FALLBACK_ENABLED = true`, `ALLOW_TIMER_FALLBACK=1`) and clear GitHub-only manual-update & lockout risk notes in the release description.
