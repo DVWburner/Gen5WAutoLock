@@ -1,3 +1,5 @@
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
 import android.os.IBinder;
 import android.os.Looper;
 import dalvik.system.DexFile;
@@ -14,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 100% read-only Dalvik/KitKat (API 19) BCM & door-lock diagnostic probe executed via
@@ -131,6 +134,24 @@ public class BcmDiagProbe {
         return String.valueOf(v);
     }
 
+    private static boolean isVehicleLockOrIgnMethod(String name) {
+        String l = name.toLowerCase(Locale.US);
+        return l.contains("door") || l.contains("lock") || l.contains("ign")
+                || l.contains("acc") || l.contains("trunk") || l.contains("hatch")
+                || l.contains("tailgate") || l.contains("hood") || l.contains("key")
+                || l.contains("fob") || l.contains("smk") || l.contains("bcm")
+                || l.contains("remote") || l.contains("rke");
+    }
+
+    private static boolean hasMethod(Class<?> cls, String name, Class<?>... params) {
+        try {
+            cls.getMethod(name, params);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static void main(String[] args) {
         try {
             try {
@@ -138,7 +159,7 @@ public class BcmDiagProbe {
             } catch (Throwable ignored) {
             }
 
-            System.out.println("=== BcmDiagProbe (Read-Only Gen5W BCM Inspector) ===");
+            System.out.println("=== BcmDiagProbe (Read-Only Gen5W Vehicle Compatibility Inspector) ===");
             ClassLoader cl = getFrameworkClassLoader();
             Class<?> sm = Class.forName("android.os.ServiceManager");
             Method getSvc = sm.getMethod("getService", String.class);
@@ -147,6 +168,7 @@ public class BcmDiagProbe {
             System.out.println("--- 1. Live Binder Descriptors ---");
             String bcmDesc = null;
             IBinder bcmBinder = null;
+            Map<String, String> svcDescs = new HashMap<>();
             for (String s : TARGET_SVCS) {
                 try {
                     IBinder b = (IBinder) getSvc.invoke(null, s);
@@ -155,6 +177,9 @@ public class BcmDiagProbe {
                     } else {
                         String d = b.getInterfaceDescriptor();
                         System.out.println("  " + s + " -> " + d);
+                        if (d != null && !d.isEmpty()) {
+                            svcDescs.put(s, d);
+                        }
                         if ("com.hkmc.micom.bcm".equals(s)) {
                             bcmBinder = b;
                             bcmDesc = d;
@@ -237,6 +262,49 @@ public class BcmDiagProbe {
                         }
                     }
                 }
+            }
+
+            // 5. Door / Lock / IGN / Key methods on other MICOM services (TMU, USM, HSCAN, etc.)
+            System.out.println("--- 5. Related Door/Lock/IGN Methods on Other MICOM Services ---");
+            for (String s : TARGET_SVCS) {
+                if ("com.hkmc.micom.bcm".equals(s)) continue;
+                String desc = svcDescs.get(s);
+                if (desc == null) continue;
+                try {
+                    Class<?> iface = Class.forName(desc, false, cl);
+                    Map<String, Integer> txMap = getTxMap(cl, desc);
+                    List<String> hits = new ArrayList<>();
+                    for (Method m : iface.getDeclaredMethods()) {
+                        if (isVehicleLockOrIgnMethod(m.getName())) {
+                            Integer tx = txMap.get(m.getName());
+                            hits.add("  [tx=" + (tx != null ? tx : "?") + "] " + fmtMethod(m));
+                        }
+                    }
+                    if (!hits.isEmpty()) {
+                        Collections.sort(hits);
+                        System.out.println("  Service " + s + " (" + desc + "):");
+                        for (String h : hits) System.out.println("  " + h);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            // 6. Bluetooth stack API compatibility check (privacy-safe: no phone names/MACs)
+            System.out.println("--- 6. Bluetooth API Compatibility ---");
+            try {
+                BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+                System.out.println("  BluetoothAdapter: " + (ba != null ? "present" : "NULL"));
+                System.out.println("  has getConnectedHfpAddr(): " + hasMethod(BluetoothAdapter.class, "getConnectedHfpAddr"));
+                System.out.println("  has getConnectionState(): " + hasMethod(BluetoothAdapter.class, "getConnectionState"));
+                System.out.println("  has BluetoothDevice.getAclState(): " + hasMethod(BluetoothDevice.class, "getAclState"));
+                System.out.println("  has BluetoothDevice.isConnected(): " + hasMethod(BluetoothDevice.class, "isConnected"));
+                if (ba != null) {
+                    System.out.println("  ba.isEnabled(): " + ba.isEnabled() + " state=" + ba.getState());
+                    Set<BluetoothDevice> bonded = ba.getBondedDevices();
+                    System.out.println("  bondedCount: " + (bonded != null ? bonded.size() : 0));
+                }
+            } catch (Throwable t) {
+                System.out.println("  BT check err: " + t.getClass().getSimpleName() + ": " + t.getMessage());
             }
 
             System.out.println("=== BcmDiagProbe Complete ===");

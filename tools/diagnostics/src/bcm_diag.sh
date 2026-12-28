@@ -218,6 +218,12 @@ fi
 write_last_lines_file 250 "$LOG_TMP"
 rm -f "$LOG_TMP" 2>/dev/null
 
+section "6. NETWORK / WI-FI INTERFACES (FOR WI-FI TRIGGER COMPATIBILITY)"
+echo "--- /proc/net/arp ---" >> "$OUT"
+cat /proc/net/arp >> "$OUT" 2>&1
+echo "--- ip addr / ifconfig ---" >> "$OUT"
+ip addr >> "$OUT" 2>&1 || ifconfig >> "$OUT" 2>&1
+
 echo "" >> "$OUT"
 echo "=== END OF REPORT (Run #${RUN_NUM}, $(date)) ===" >> "$OUT"
 
